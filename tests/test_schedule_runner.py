@@ -12,7 +12,13 @@ class FakeHandle:
         self._raises = raises
 
     async def __call__(
-        self, channel: str, thread_ts: str, text: str, *, trigger: str = "human"
+        self,
+        channel: str,
+        thread_ts: str,
+        text: str,
+        *,
+        trigger: str = "human",
+        author_id: str | None = None,
     ) -> None:
         self.calls.append((channel, thread_ts, text))
         if self._raises:
@@ -154,7 +160,7 @@ async def test_runner_counts_each_firing_by_status():
         next_run_at=0.0,  # far outside the grace window
     )
 
-    async def handle(channel, thread_ts, prompt, *, trigger="human"):
+    async def handle(channel, thread_ts, prompt, *, trigger="human", author_id=None):
         if prompt == "boom":
             raise RuntimeError("turn failed")
 
@@ -179,7 +185,7 @@ async def test_runner_labels_its_turns_as_schedule_triggered():
         next_run_at=100.0,
     )
 
-    async def handle(channel, thread_ts, prompt, *, trigger="human"):
+    async def handle(channel, thread_ts, prompt, *, trigger="human", author_id=None):
         seen.append(trigger)
 
     runner = ScheduleRunner(store, handle, clock=lambda: 100.0)

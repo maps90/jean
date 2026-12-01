@@ -6,7 +6,7 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from jean.metrics.null import NullMetrics
@@ -167,7 +167,7 @@ class JeanSession:
         *,
         store: SessionStore,
         chat: ChatSurface,
-        options_factory: Callable[[str | None, str | None], Any],
+        options_factory: Callable[..., Any],
         client_factory: Callable[..., Any],
         transcripts: TranscriptStore,
         local: LocalTranscripts,
@@ -190,6 +190,11 @@ class JeanSession:
         # Where per-turn cost and health counters go. Defaults to the no-op sink so
         # tests and single-process runs wire nothing; server.py injects the real one.
         metrics: MetricsSink | None = None,
+        # Resolves a turn's Slack author to the requester that per-requester MCP
+        # servers are told about (plugins/requester_headers.py). None when no such
+        # server is configured: then no lookup happens and the client is never
+        # reopened on account of who is speaking.
+        requester_for: Callable[[str | None], Awaitable[Any]] | None = None,
     ) -> None:
         self._channel = channel
         self._thread_ts = thread_ts
@@ -206,6 +211,10 @@ class JeanSession:
         self._slow_turn_seconds = slow_turn_seconds
         self._approval_pending = approval_pending or (lambda: False)
         self._metrics = metrics or NullMetrics()
+        self._requester_for = requester_for
+        # Who the cached client's per-requester MCP servers speak for. Baked in at
+        # connect, like permission_mode.
+        self._requester: Any = None
         self._client: Any | None = None
         # The permission mode the cached client was opened with; the SDK fixes
         # it at connect, so a later /mode only lands on a fresh client.
@@ -231,7 +240,7 @@ class JeanSession:
         return self._busy
 
     async def _open(self, resume: str | None, permission_mode: str | None) -> Any:
-        options = self._options_factory(resume, permission_mode)
+        options = self._options_factory(resume, permission_mode, requester=self._requester)
         client = self._client_factory(options=options)
         try:
             await client.__aenter__()
@@ -584,12 +593,18 @@ class JeanSession:
                 exc_info=True,
             )
 
-    async def run_turn(self, text: str, *, trigger: str = "human") -> None:
+    async def run_turn(
+        self, text: str, *, trigger: str = "human", author_id: str | None = None
+    ) -> None:
         """Run one turn. `trigger` labels who asked -- "human" for a Slack
         message, "schedule" for a cron firing (ScheduleRunner passes it through
         SessionManager). It is a metrics label only; nothing in the turn behaves
         differently, and it exists so a token bill can be attributed to people
-        rather than to cron."""
+        rather than to cron.
+
+        `author_id` is the Slack user who wrote this message (None for a schedule).
+        It only matters when a remote MCP server acts as the requester: the turn
+        then runs with that person's identity, never the previous speaker's."""
         self._busy = True
         started = time.monotonic()
         self._rounds = 0
@@ -610,6 +625,20 @@ class JeanSession:
         try:
             # One read of the row serves both reasons a cached client can be wrong.
             row = await self._store.get_session(self._channel, self._thread_ts)
+            requester = (
+                await self._requester_for(author_id) if self._requester_for is not None else None
+            )
+            if (
+                self._requester_for is not None
+                and self._client is not None
+                and requester != self._requester
+            ):
+                # Per-requester MCP headers are baked into the client at connect.
+                # Another speaker needs their own, so drop the client; the reconnect
+                # below resumes the same sdk session, so the thread keeps its memory.
+                with contextlib.suppress(Exception):
+                    await self.close()
+            self._requester = requester
             if self._client is not None:
                 # `/mode` may have run since this client was opened -- on this worker
                 # or, in the stateless-worker model, on any other one. permission_mode

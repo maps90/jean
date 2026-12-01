@@ -36,7 +36,13 @@ class FakeHandle:
         self.calls: list[tuple[str, str, str]] = []
 
     async def __call__(
-        self, channel: str, thread_ts: str, text: str, *, trigger: str = "human"
+        self,
+        channel: str,
+        thread_ts: str,
+        text: str,
+        *,
+        trigger: str = "human",
+        author_id: str | None = None,
     ) -> None:
         self.calls.append((channel, thread_ts, text))
 

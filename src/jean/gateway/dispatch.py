@@ -19,7 +19,9 @@ _AUTHOR_TAG_RE = re.compile(r"<\s*slack-author\b[^>]*>", re.IGNORECASE)
 
 
 class _HandlesTurns(Protocol):
-    async def handle(self, channel: str, thread_ts: str, text: str) -> None: ...
+    async def handle(
+        self, channel: str, thread_ts: str, text: str, *, author_id: str | None = None
+    ) -> None: ...
 
 
 def build_turn_text(
@@ -69,4 +71,7 @@ async def dispatch(
     author_id: str | None = None,
 ) -> None:
     turn_text = build_turn_text(text, attachments, author_id)
-    await manager.handle(channel, thread_ts, turn_text)
+    # author_id travels beside the text, not only inside it: the envelope is context
+    # for the model, while this is what a delegated-identity MCP server acts as, and
+    # that must come from Slack's event, never from anything the model can read.
+    await manager.handle(channel, thread_ts, turn_text, author_id=author_id)

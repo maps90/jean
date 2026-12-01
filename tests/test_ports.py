@@ -104,6 +104,9 @@ class StubChat:
     async def unreact(self, channel, ts, emoji):
         return None
 
+    async def delete(self, channel, ts):
+        return None
+
     async def set_status(self, channel, thread_ts, status):
         return None
 

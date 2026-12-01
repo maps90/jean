@@ -1154,3 +1154,45 @@ async def test_a_cached_non_plan_client_is_not_rearmed(tmp_path: Path):
     await session.run_turn("second")
 
     assert FakeSdkClient.instances[0].modes == []
+
+
+async def test_fresh_session_reads_the_thread_before_answering(tmp_path: Path):
+    """A thread whose transcript is gone (a turn killed before it was saved) must
+    not make people repeat the brief sitting right above the new message."""
+    from jean.ports import Message
+
+    FakeSdkClient.instances.clear()
+    store = MemoryStore()
+
+    class ThreadChat(FakeChat):
+        async def thread_replies(self, channel, thread_ts, *, limit=50):
+            return [
+                Message(ts="111.0", user="U1", text="build the Doctor listing dashboard"),
+                Message(ts="112.0", user="U1", text="start again"),
+            ], False
+
+    chat = ThreadChat()
+    calls: list[dict] = []
+
+    def factory(*, options):
+        calls.append({"options": options})
+        return FakeSdkClient(options=options)
+
+    session = JeanSession(
+        "C1",
+        "111.0",
+        store=store,
+        chat=chat,
+        options_factory=lambda resume, mode=None: {"resume": resume, "mode": mode},
+        client_factory=factory,
+        transcripts=store,
+        local=LocalTranscripts(cli_home=tmp_path, cwd=Path("/w")),
+        max_transcript_bytes=MAX_TRANSCRIPT_BYTES,
+    )
+    await session.run_turn("start again")
+    await session.run_turn("and add a filter")
+
+    first, second = FakeSdkClient.instances[-1].queried
+    assert "<thread-history>" in first and "build the Doctor listing dashboard" in first
+    assert first.endswith("start again")
+    assert second == "and add a filter"  # history is given once, not every turn

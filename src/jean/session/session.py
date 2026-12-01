@@ -291,6 +291,7 @@ class JeanSession:
         self._seen_seq = row.turn_seq if row else 0
         if resume is None:
             self._live_sid = None  # a fresh session writes a .jsonl we cannot name yet
+            self._needs_history = True
             client = await self._open(None, mode)
             # Counted only once the open SUCCEEDED: a failed connect started no
             # conversation, and counting the attempt would inflate the new-session
@@ -349,6 +350,7 @@ class JeanSession:
             # earlier would put a permanent floor under the memory-fidelity SLI for
             # the whole duration of an unrelated outage.
             self._metrics.session_resumed(outcome="fresh_fallback")
+            self._needs_history = True
         else:
             self._metrics.session_resumed(outcome="ok")
             # The resumed transcript is the file this client appends to, so run_turn's
@@ -358,8 +360,8 @@ class JeanSession:
         await self._chat.reply(
             self._channel,
             self._thread_ts,
-            "_(I couldn't pick up where we left off in this thread — "
-            "my memory of the earlier turns is gone. Starting fresh.)_",
+            "_(I lost my working memory of this thread, so I'm starting fresh from "
+            "the thread as it is in Slack.)_",
         )
         return client
 
@@ -584,8 +586,12 @@ class JeanSession:
             parked = False
             with contextlib.suppress(Exception):
                 parked = bool(self._approval_pending())
-            notice = APPROVAL_WAIT_NOTICE if parked else SLOW_TURN_NOTICE
-            await self._chat.reply(self._channel, self._thread_ts, notice)
+            notice = APPROVAL_WAIT_NOTICE if parked else self._progress_text()
+            # Remembered so _show_progress can keep editing it and the turn's end can
+            # remove it. An approval-wait notice stays: it tells people whose move it is.
+            ts = await self._chat.reply(self._channel, self._thread_ts, notice)
+            if not parked:
+                self._progress_ts = ts
         except asyncio.CancelledError:
             raise  # the turn finished first -- nothing to say
         except Exception:
@@ -604,6 +610,9 @@ class JeanSession:
         rather than to cron."""
         self._busy = True
         started = time.monotonic()
+        self._turn_started = started
+        self._step: str | None = None
+        self._progress_ts: str | None = None
         self._rounds = 0
         self._tools = 0
         self._spoke = False
@@ -666,6 +675,9 @@ class JeanSession:
             assistant_msgs = 0
             spoke = False  # did this turn call a tool the human can read?
             final_text: str | None = None
+            if getattr(self, "_needs_history", False):
+                self._needs_history = False
+                text = await self._with_thread_history(text)
             await self._client.query(text)
             async for msg in self._client.receive_response():
                 # The SDK streams one AssistantMessage per `assistant` record the CLI
@@ -821,6 +833,12 @@ class JeanSession:
                 heads_up.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await heads_up
+            if self._progress_ts:
+                # The answer is in the thread now; the progress line would only be
+                # clutter above it. Best-effort, like posting it was.
+                with contextlib.suppress(Exception):
+                    await self._chat.delete(self._channel, self._progress_ts)
+                self._progress_ts = None
             # One line per turn, whether it succeeded or raised. Without it the only
             # way to answer "how long did that take" was to read the CLI's JSONL
             # transcript or query sessions.turn_seq -- and `ps` on the CLI child is
@@ -861,13 +879,68 @@ class JeanSession:
         if not calls:
             return
         now = time.monotonic()
+        name, tool_input = calls[-1]
+        self._step = describe(name, tool_input)
         if now - getattr(self, "_status_at", 0.0) < 1.0:
             return
         self._status_at = now
-        name, tool_input = calls[-1]
+        # Re-asserting the status keeps Slack's "is working" indicator alive past its
+        # two-minute timeout. On agent-messaging surfaces Slack ignores the text, so
+        # the visible progress is the message edited below.
         await self._chat.set_status(
-            self._channel, self._thread_ts, status_line(self._tools, describe(name, tool_input))
+            self._channel, self._thread_ts, status_line(self._tools, self._step)
         )
+        if getattr(self, "_progress_ts", None) and now - getattr(self, "_edited_at", 0.0) >= 3.0:
+            self._edited_at = now
+            with contextlib.suppress(Exception):
+                await self._chat.edit(self._channel, self._progress_ts, self._progress_text())
+
+    async def _with_thread_history(self, text: str) -> str:
+        """Prefix a fresh session's first message with the thread so far.
+
+        A session starts fresh when the thread is new to this agent (it was
+        mentioned mid-thread) or its transcript is gone (a turn killed before it
+        was saved, retention). Either way the agent would otherwise see only the
+        newest message and ask people to repeat a brief that sits right above it.
+        Best-effort: if Slack will not give the thread back, the turn goes ahead
+        with the message alone, as before.
+        """
+        try:
+            messages, truncated = await self._chat.thread_replies(
+                self._channel, self._thread_ts, limit=50
+            )
+        except Exception:  # noqa: BLE001 -- see docstring
+            logger.warning(
+                "could not read thread history for %s/%s", self._channel, self._thread_ts
+            )
+            return text
+        # The newest message is the one being answered; it is already `text`.
+        earlier = messages[:-1]
+        if not earlier:
+            return text
+        lines = []
+        for m in earlier:
+            who = f"<@{m.user}>" if m.user else "(unknown)"
+            files = "".join(f" [file id={f.id} name={f.name!r}]" for f in m.files)
+            lines.append(f"[ts={m.ts}] {who}: {m.text}{files}")
+        history = "\n".join(lines)
+        if len(history) > 30000:
+            history = "...(earlier messages trimmed)...\n" + history[-30000:]
+        note = " (only the first 50 messages)" if truncated else ""
+        return (
+            f"<thread-history{note}>\nEarlier messages in this Slack thread, oldest first. "
+            "Read them as context; the message to answer follows.\n"
+            f"{history}\n</thread-history>\n\n{text}"
+        )
+
+    def _progress_text(self) -> str:
+        elapsed = int(time.monotonic() - getattr(self, "_turn_started", time.monotonic()))
+        minutes, seconds = divmod(elapsed, 60)
+        took = f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
+        step = getattr(self, "_step", None)
+        if not step:
+            return SLOW_TURN_NOTICE
+        return f"_on it \u2014 {took}, step {self._tools}: {step}_"
 
     async def close(self) -> None:
         if self._client is not None:

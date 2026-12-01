@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -20,6 +20,7 @@ from jean.gateway.app import Gateway, register
 from jean.gateway.authorship import BotFilter
 from jean.health import ErrorOnlyAccessLogger, make_health_app
 from jean.kb.gateway import http_gateway
+from jean.kb.hints import kb_hint
 from jean.kb.mcp import build_kb_mcp
 from jean.kb.store import DriveKnowledgeBase
 from jean.maintenance.cleanup import CleanupScheduler
@@ -89,6 +90,7 @@ def build_session_factory(
     # caller without a gate gets the honest default of "nothing pending".
     approval_pending_for: Callable[[str, str], bool] = lambda _c, _t: False,
     metrics: MetricsSink | None = None,
+    kb_hint: Callable[[str], Awaitable[str | None]] | None = None,
 ) -> Callable[[str, str], JeanSession]:
     """`store` is handed to JeanSession as both `store=` and `transcripts=`:
     PostgresStore satisfies SessionStore and TranscriptStore structurally, so
@@ -116,6 +118,7 @@ def build_session_factory(
             slow_turn_seconds=settings.slow_turn_seconds,
             approval_pending=lambda: approval_pending_for(channel, thread_ts),
             metrics=metrics,
+            kb_hint=kb_hint,
         )
 
     return session_factory
@@ -258,12 +261,13 @@ async def run() -> None:
     mcp_servers = {**build_proxy_servers(mcp_clients), **remote}
 
     # One KB server for every session: its tools do not depend on the thread.
-    kb_server, kb_tool_names = None, None
+    kb_server, kb_tool_names, kb_lookup = None, None, None
     if settings.kb_folder_id and settings.kb_gateway_url and settings.kb_gateway_token:
         kb = DriveKnowledgeBase(
             http_gateway(settings.kb_gateway_url, settings.kb_gateway_token), settings.kb_folder_id
         )
         kb_server, kb_tool_names, _kb_tools = build_kb_mcp(kb)
+        kb_lookup = kb_hint(kb)
         logger.info("knowledge base: enabled (folder %s)", settings.kb_folder_id)
 
     def options_factory_for(channel: str, thread_ts: str) -> OptionsFactory:
@@ -322,6 +326,7 @@ async def run() -> None:
         local_transcripts=local_transcripts,
         approval_pending_for=gate.pending_for,
         metrics=metrics,
+        kb_hint=kb_lookup,
     )
 
     manager = SessionManager(

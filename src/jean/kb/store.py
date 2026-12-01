@@ -77,6 +77,20 @@ class DriveKnowledgeBase:
             if h.get("name") != INDEX_TITLE
         ][:limit]
 
+    async def search_any(self, terms: list[str], limit: int = 5) -> list[dict[str, str]]:
+        """Topics whose title or text contains ANY of the terms."""
+        clauses = [
+            f"name contains '{_quote(t)}' or fullText contains '{_quote(t)}'" for t in terms if t
+        ]
+        if not clauses:
+            return []
+        hits = await self._files(" or ".join(clauses), page_size=limit + 1)
+        return [
+            {"title": h.get("name", ""), "link": h.get("webViewLink", "")}
+            for h in hits
+            if h.get("name") != INDEX_TITLE
+        ][:limit]
+
     async def read(self, title: str) -> str | None:
         found = await self._find(title)
         if found is None:

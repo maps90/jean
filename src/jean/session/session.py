@@ -11,6 +11,7 @@ from typing import Any
 
 from jean.metrics.null import NullMetrics
 from jean.ports import ChatSurface, MetricsSink, SessionRow, SessionStore, TranscriptStore
+from jean.session.progress import describe, status_line
 from jean.session.transcript import LocalTranscripts
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,17 @@ def _blocks_of(msg: object) -> list:
     """
     content = getattr(msg, "content", None)
     return content if isinstance(content, list) else []
+
+
+def _tool_calls(msg: object) -> list[tuple[str, dict]]:
+    """(name, input) for each tool_use block in an AssistantMessage, duck-typed."""
+    calls = []
+    for b in _blocks_of(msg):
+        name = getattr(b, "name", None)
+        if isinstance(name, str):
+            raw = getattr(b, "input", None)
+            calls.append((name, raw if isinstance(raw, dict) else {}))
+    return calls
 
 
 def _called_a_speaking_tool(msg: object) -> bool:
@@ -674,6 +686,7 @@ class JeanSession:
                     )
                     spoke = spoke or _called_a_speaking_tool(msg)
                     self._spoke = spoke
+                    await self._show_progress(msg)
                     text = _text_of(msg)
                     if text:
                         # Keep only the latest: earlier text is the model narrating
@@ -837,6 +850,24 @@ class JeanSession:
             self._metrics.tokens(trigger=trigger, usage=usage, cost_usd=cost_usd)
             # "" clears the assistant thread status (see slack/client.py).
             await self._chat.set_status(self._channel, self._thread_ts, "")
+
+    async def _show_progress(self, msg: object) -> None:
+        """Rewrite the thread's status line ("<Agent> is working · step N: ...") as
+        each tool call starts, so a long turn shows what it is doing instead of a
+        spinner. Speaking tools are skipped: the human already sees those. At most
+        one update per second -- a burst of parallel calls shows its last one.
+        Best-effort like every status update (set_status swallows failures)."""
+        calls = [(n, i) for n, i in _tool_calls(msg) if n not in SPEAKING_TOOLS]
+        if not calls:
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_status_at", 0.0) < 1.0:
+            return
+        self._status_at = now
+        name, tool_input = calls[-1]
+        await self._chat.set_status(
+            self._channel, self._thread_ts, status_line(self._tools, describe(name, tool_input))
+        )
 
     async def close(self) -> None:
         if self._client is not None:

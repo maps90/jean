@@ -324,3 +324,70 @@ def classify_risk(tool_name: str, tool_input: dict[str, Any]) -> Risk:
         return Risk.RISKY if _MCP_RISK.search(tool_name) else Risk.SAFE
 
     return Risk.SAFE
+
+
+# --- Thread grants: which RISKY calls a grant may NOT cover --------------------
+#
+# An approver can "Approve for this thread": every later RISKY call in that thread
+# then runs without a new click, for a bounded time (Settings.thread_grant_hours).
+# That is what stops the micro-approval loop -- `pip install x` approved, then
+# `python -m pip install x && python chart.py` asking again.
+#
+# A grant is consent to the thread's WORK, not a blank cheque. `is_critical`
+# names the calls that still ask every time, grant or not: the ones whose damage
+# is a security problem or lands outside the thread -- secrets, privilege,
+# destruction, production infrastructure, exfiltration, and landing changes on a
+# default branch. Like classify_risk it is pure and reads structured args only;
+# the model never decides what is critical.
+_CRITICAL_EXTERNAL = re.compile(
+    r"""
+    \bscp\b
+    | \brsync\b.*(?:@[\w.-]+:|::)
+    | \b(npm|pip|cargo|gem)\s+publish\b
+    | \bsendmail\b | \bmailx\b
+    | \bgit\s+push\b.*(?:\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S|\b(?:main|master)\b)
+    | \bgh\s+pr\s+merge\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_CRITICAL_INFRA = re.compile(
+    r"""
+    \bkubectl\s+(apply|rollout|scale|patch|drain|cordon|edit|delete|create|replace|exec)\b
+    | \bterraform\s+(apply|destroy|import|state)\b
+    | \bhelm\s+(install|upgrade|uninstall|rollback)\b
+    | \bdocker\s+push\b
+    | \bargocd\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# MCP verbs that destroy, land, share, or act on running infrastructure. Plain
+# create/update/append/insert/replace/patch on collaboration tools (docs, sheets,
+# tickets, calendar) stay grantable.
+_MCP_CRITICAL = re.compile(
+    r"(delete|destroy|remove|terminate|drain|(?<!un)cordon|evict|merge|rollback|promote"
+    r"|sync|apply|restart|scale|trigger|abort|(?<!un)suspend|resume|run_\w*_action"
+    r"|permission|share)",
+    re.IGNORECASE,
+)
+# Servers whose every write acts on live infrastructure.
+_MCP_INFRA_SERVER = re.compile(r"^mcp__[^_]*_?(kubectl|kubernetes|argocd|terraform)", re.IGNORECASE)
+
+
+def is_critical(tool_name: str, tool_input: dict[str, Any]) -> bool:
+    """For a RISKY call: must it ask even inside a granted thread?"""
+    if tool_name == "Bash":
+        command = str(tool_input.get("command", ""))
+        if any(p.search(command) for p in (_DESTRUCTIVE, _SECRETS, _PRIVESC)):
+            return True
+        if _CRITICAL_EXTERNAL.search(command) or _CRITICAL_INFRA.search(command):
+            return True
+        # A fetch that splices command output into itself is how data leaves.
+        return bool(_FETCH_CMD.search(command) and _COMMAND_SUBSTITUTION.search(command))
+    if tool_name in _FILE_TOOLS:
+        path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+        return bool(_SECRET_PATH.search(path))
+    if tool_name.startswith("mcp__"):
+        if _MCP_INFRA_SERVER.search(tool_name):
+            return True
+        return bool(_MCP_CRITICAL.search(tool_name))
+    return False

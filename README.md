@@ -93,6 +93,18 @@ should watch, and optionally DM it directly.
 
 Adding scopes requires re-installing the app for them to take effect.
 
+### Approvals: per call, per thread, and critical
+
+A RISKY tool call asks an approver. The card offers **Approve**, **Approve for this
+thread (Nh)** and **Deny**. A thread approval lets every later RISKY call in that
+thread run without asking for `JEAN_THREAD_GRANT_HOURS` (default 8; `0` disables
+grants and restores the per-pattern "Always allow"). Calls that `risk.is_critical`
+names -- secrets, `sudo`, deletes, production infrastructure (`kubectl apply`,
+`terraform`, `helm`, ArgoCD), pushes to a default branch or forced, merges, sharing
+permissions, data-exfiltrating fetches -- always ask, grant or not, and their card
+offers no thread approval. The agent's own `request_approval` follows the same rule;
+it passes `critical: true` for security-critical asks.
+
 The read tools (`read_channel`, `read_thread`, `read_link`, `download_file`) reach
 **only channels the bot has been invited to**, public or private --
 Slack refuses everything else, so the invite list is the real control surface.

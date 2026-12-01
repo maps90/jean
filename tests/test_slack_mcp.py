@@ -92,7 +92,7 @@ def _make_gate(approved: bool):
         timeout_seconds=5,
     )
 
-    async def fake_request(channel, thread_ts, summary):
+    async def fake_request(channel, thread_ts, summary, *, critical=False):
         approval_id = "fixed-id"
         await coordinator.create(approval_id, channel, thread_ts, summary)
         await coordinator.set_approvers(approval_id, {"U11111"})

@@ -12,14 +12,22 @@ from jean.ports import ApprovalDecision
 class _RecordingGate:
     """Fake gate: records whether it was asked, returns a fixed decision."""
 
-    def __init__(self, decision: ApprovalDecision | None) -> None:
+    def __init__(self, decision: ApprovalDecision | None, grant: str | None = None) -> None:
         self._decision = decision
+        self._grant = grant
+        self.critical: bool | None = None
         self.asked = False
         self.channel: str | None = None
         self.thread_ts: str | None = None
         self.summary: str | None = None
 
-    async def request(self, channel: str, thread_ts: str, summary: str) -> ApprovalDecision:
+    async def active_grant(self, channel: str, thread_ts: str) -> str | None:
+        return self._grant
+
+    async def request(
+        self, channel: str, thread_ts: str, summary: str, *, critical: bool = False
+    ) -> ApprovalDecision:
+        self.critical = critical
         self.asked = True
         self.channel = channel
         self.thread_ts = thread_ts
@@ -110,3 +118,23 @@ async def test_always_allow_honors_the_sdk_suggested_narrow_pattern():
     result = await hook("Bash", {"command": "kubectl delete pod api-0"}, context)
     assert isinstance(result, PermissionResultAllow)
     assert result.updated_permissions == suggestions
+
+
+async def test_thread_grant_covers_a_reworded_non_critical_call():
+    # The loop that motivated grants: `pip install x` approved, then a reworded
+    # install + run asks again. Inside a granted thread it must not.
+    gate = _RecordingGate(None, grant="U1")
+    hook = build_can_use_tool(gate, channel="C1", thread_ts="1.0")
+    cmd = "/app/.venv/bin/python3 -m pip install matplotlib && python3 /tmp/chart.py"
+    result = await hook("Bash", {"command": cmd}, None)
+    assert isinstance(result, PermissionResultAllow)
+    assert gate.asked is False
+
+
+async def test_thread_grant_never_covers_a_critical_call():
+    gate = _RecordingGate(ApprovalDecision(True, "U1"), grant="U1")
+    hook = build_can_use_tool(gate, channel="C1", thread_ts="1.0")
+    result = await hook("Bash", {"command": "kubectl apply -f prod.yaml"}, None)
+    assert isinstance(result, PermissionResultAllow)
+    assert gate.asked is True
+    assert gate.critical is True

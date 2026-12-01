@@ -162,6 +162,22 @@ class MemoryStore:
             return None
         return row.channel, row.thread_ts, row.summary
 
+    async def thread_grant(self, channel: str, thread_ts: str, since: float) -> str | None:
+        granted = [
+            row
+            for row in self._approvals.values()
+            if row.channel == channel
+            and row.thread_ts == thread_ts
+            and row.decision is not None
+            and row.decision.approved
+            and row.decision.scope == "thread"
+            and row.resolved_at is not None
+            and row.resolved_at >= since
+        ]
+        if not granted:
+            return None
+        return max(granted, key=lambda r: r.resolved_at or 0.0).decision.by  # type: ignore[union-attr]
+
     async def wait(self, approval_id: str, timeout: float) -> ApprovalDecision:
         row = self._approvals.get(approval_id)
         if row is None:

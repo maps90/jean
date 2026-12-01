@@ -129,13 +129,16 @@ RUN uv sync --no-dev
 # not a repeat of the python-docx loop. `pdfplumber` arrives transitively via
 # markitdown[pdf] and is already satisfied.
 #
+# `matplotlib` for the same reason as python-docx: asked to "visualize this", the
+# agent reaches for it and pip-installs it into a pod that forgets it on restart.
+#
 # Deliberately NOT here: reportlab, fpdf, PyMuPDF. Nothing generates a PDF
 # directly -- the skills convert through LibreOffice (`soffice --convert-to pdf`),
 # which is installed above. Adding a PDF writer would invite the agent to bypass
 # that path for worse-looking output.
 RUN uv pip install --python /app/.venv/bin/python --no-cache-dir \
         openpyxl pandas 'markitdown[docx,pptx,xlsx,pdf]' Pillow defusedxml lxml \
-        python-docx pypdf pdf2image
+        python-docx pypdf pdf2image matplotlib
 
 ENV PATH="/app/.venv/bin:$PATH"
 

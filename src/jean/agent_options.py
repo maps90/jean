@@ -13,7 +13,7 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import PermissionRuleValue
 
 from jean.approval.policy import deny_reason, summarize
-from jean.approval.risk import DENY_MESSAGE, Risk, classify_risk
+from jean.approval.risk import DENY_MESSAGE, Risk, classify_risk, is_critical
 from jean.config import Settings
 from jean.persona.identity import DEFAULT_AGENT_NAME, compose_system_prompt
 from jean.ports import ApprovalDecision, ResolvedPlugin
@@ -37,7 +37,10 @@ def _log_cli_stderr(line: str) -> None:
 
 
 class _Gate(Protocol):
-    async def request(self, channel: str, thread_ts: str, summary: str) -> ApprovalDecision: ...
+    async def request(
+        self, channel: str, thread_ts: str, summary: str, *, critical: bool = False
+    ) -> ApprovalDecision: ...
+    async def active_grant(self, channel: str, thread_ts: str) -> str | None: ...
 
 
 def build_can_use_tool(gate: _Gate, *, channel: str, thread_ts: str) -> CanUseTool:
@@ -68,9 +71,22 @@ def build_can_use_tool(gate: _Gate, *, channel: str, thread_ts: str) -> CanUseTo
             logger.info("hard-denied: %s in %s/%s", tool_name, channel, thread_ts)
             return PermissionResultDeny(message=DENY_MESSAGE, interrupt=False)
 
-        # RISKY -> a human decides.
+        # RISKY -> a human decides, unless an approver already granted this
+        # thread's work and the call is not security-critical (risk.is_critical).
+        critical = is_critical(tool_name, tool_input)
+        if not critical:
+            granted_by = await gate.active_grant(channel, thread_ts)
+            if granted_by:
+                logger.info(
+                    "thread-granted: %s in %s/%s (grant by %s)",
+                    tool_name,
+                    channel,
+                    thread_ts,
+                    granted_by,
+                )
+                return PermissionResultAllow()
         decision: ApprovalDecision = await gate.request(
-            channel, thread_ts, summarize(tool_name, tool_input)
+            channel, thread_ts, summarize(tool_name, tool_input), critical=critical
         )
         if not decision.approved:
             logger.info("denied: %s in %s/%s by %s", tool_name, channel, thread_ts, decision.by)

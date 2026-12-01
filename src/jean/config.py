@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     home: Path = Path.home() / ".jean"
     idle_minutes: int = 15
     approval_ttl: int = 1800
+    # How long "Approve for this thread" covers further non-critical approvals in
+    # that thread. 0 turns thread grants off (the old per-call "Always allow").
+    thread_grant_hours: float = 8.0
     # Ops-level approver backstop: JEAN_APPROVERS="U11111,U22222". Used only when
     # IDENTITY.md yields no approver for an action (see approval/authz.py). It
     # exists so a soul that fails to parse cannot leave jean with an approval

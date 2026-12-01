@@ -191,6 +191,7 @@ async def run() -> None:
         manager_provider=manager_of,
         timeout_seconds=settings.approval_ttl,
         env_approvers=settings.approvers,
+        thread_grant_seconds=settings.thread_grant_hours * 3600,
     )
     if not soul_provider().approvers and not settings.approvers and manager_of() is None:
         # Every approval will fail closed until this is fixed -- say so at boot

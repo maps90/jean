@@ -317,6 +317,16 @@ class PostgresStore:
         )
         return None if r is None else (r["channel"], r["thread_ts"], r["summary"])
 
+    async def thread_grant(self, channel: str, thread_ts: str, since: float) -> str | None:
+        return await self._pool.fetchval(
+            "SELECT approver_id FROM approvals WHERE channel=$1 AND thread_ts=$2 "
+            "AND status='approved' AND scope='thread' AND resolved_at >= $3 "
+            "ORDER BY resolved_at DESC LIMIT 1",
+            channel,
+            thread_ts,
+            since,
+        )
+
     async def wait(self, approval_id: str, timeout: float) -> ApprovalDecision:
         # Dedicated (non-pooled) connection LISTENs for up to `timeout` (the
         # approval_ttl, e.g. 1800s); a NOTIFY (or an already-resolved row)

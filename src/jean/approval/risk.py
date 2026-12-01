@@ -184,10 +184,14 @@ _WEB_TOOLS = {"WebFetch", "WebSearch"}
 # `merge` is the same kind of gap, found while exempting the PR-preparation tools
 # below: `merge_pull_request` matched no verb here, so an agent could land a change
 # on a default branch unattended while asking permission to open the PR.
+#
+# `append` and `insert` are the same kind of gap: Portico's Google tools
+# (`gdocs__append_text`, `gdocs__insert_text`, `gsheets__append_values`) write into
+# a real document while matching no verb above, so they ran unasked.
 _MCP_RISK = re.compile(
     r"(delete|apply|rollout|scale|restart|drain|(?<!un)cordon|destroy|create|patch"
     r"|evict|replace|remove|terminate|update|sync|run_\w*_action|trigger"
-    r"|rollback|promote|abort|(?<!un)suspend|resume|merge)",
+    r"|rollback|promote|abort|(?<!un)suspend|resume|merge|append|insert)",
     re.IGNORECASE,
 )
 

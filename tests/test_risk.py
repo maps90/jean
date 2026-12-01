@@ -97,6 +97,16 @@ def test_mcp_apply_tool_is_risky():
     assert classify_risk("mcp__plugin_kubectl_kubernetes__apply", {}) is Risk.RISKY
 
 
+def test_portico_google_writes_are_risky_and_reads_safe():
+    for tool in ("gdocs__append_text", "gdocs__insert_text", "gsheets__append_values",
+                 "gsheets__update_values", "gslides__create_slide", "gdrive__create_permission",
+                 "gdrive__delete_file", "gdrive__update_file"):
+        assert classify_risk(f"mcp__portico__{tool}", {}) is Risk.RISKY, tool
+    for tool in ("gdrive__search_files", "gdrive__read_sheet", "gdrive__list_permissions",
+                 "gdrive__download_file", "gdocs__get_document"):
+        assert classify_risk(f"mcp__portico__{tool}", {}) is Risk.SAFE, tool
+
+
 def test_synthesized_oauth_tool_is_denied():
     assert classify_risk("mcp__plugin_foo__authenticate", {}) is Risk.DENY
     assert classify_risk("mcp__plugin_foo__complete_authentication", {}) is Risk.DENY

@@ -20,7 +20,9 @@ class FakeSession:
         self.turns: list[str] = []
         self.closed = False
 
-    async def run_turn(self, text: str, *, trigger: str = "human") -> None:
+    async def run_turn(
+        self, text: str, *, trigger: str = "human", author_id: str | None = None
+    ) -> None:
         self.turns.append(text)
 
     async def close(self) -> None:
@@ -61,7 +63,9 @@ async def test_thread_lock_serializes_turns_on_the_same_thread():
     order: list[str] = []
 
     class SlowSession(FakeSession):
-        async def run_turn(self, text: str, *, trigger: str = "human") -> None:
+        async def run_turn(
+            self, text: str, *, trigger: str = "human", author_id: str | None = None
+        ) -> None:
             order.append(f"{text}-start")
             await asyncio.sleep(0.03)
             order.append(f"{text}-end")
@@ -149,7 +153,10 @@ async def test_sweep_does_not_delete_the_transcript_a_new_turn_is_running_on(tmp
             thread_ts,
             store=store,
             chat=chat,
-            options_factory=lambda resume, mode=None: {"resume": resume, "mode": mode},
+            options_factory=lambda resume, mode=None, requester=None: {
+                "resume": resume,
+                "mode": mode,
+            },
             client_factory=lambda *, options: SlowTeardownClient(options=options),
             transcripts=store,
             local=local,
@@ -226,7 +233,7 @@ async def test_sweep_never_closes_a_session_whose_turn_is_in_flight(tmp_path: Pa
         "111.0",
         store=store,
         chat=chat,
-        options_factory=lambda resume, mode=None: {"resume": resume, "mode": mode},
+        options_factory=lambda resume, mode=None, requester=None: {"resume": resume, "mode": mode},
         client_factory=lambda *, options: ApprovalParkedClient(options=options),
         transcripts=store,
         local=local,

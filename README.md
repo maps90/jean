@@ -162,6 +162,30 @@ storm.
 > only servers whose token is scoped to what jean should be allowed to do -- the token is
 > the blast radius, because the approval gate is not in this path.
 
+**A server can act as the person who asked** instead of as jean. Give it a
+`jean_identity` block in place of a static `Authorization` header:
+
+```json
+"reports": {
+  "type": "http",
+  "url": "http://reports-mcp.internal.example:5008/mcp",
+  "jean_identity": {
+    "secret": "${REPORTS_MCP_JWT_SECRET}",
+    "issuer": "jean",
+    "audience": "reports-mcp",
+    "ttl_seconds": 3600
+  }
+}
+```
+
+Each turn, jean looks up the Slack author's email (needs `users:read.email`) and signs a
+short-lived HS256 JWT with `sub` and `email` set to it. The server verifies it with the
+same secret and applies that user's own permissions. A different speaker in the thread,
+or a token past half its TTL, reopens the session's client with a fresh token (the
+conversation resumes, nothing is lost). A turn with no resolvable author -- a schedule, a
+profile without an email -- does not get the server at all: it fails closed, never as a
+fallback identity.
+
 ### 6. Give jean skills: plugin marketplaces
 
 `jean.json` (at `$JEAN_HOME/jean.json`, or `JEAN_PLUGINS_PATH`) lists the plugins jean

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -23,6 +24,7 @@ from jean.metrics.prometheus import PrometheusMetrics
 from jean.persona.extract import load_soul_data
 from jean.persona.identity import load_identity
 from jean.persona.model import SoulData
+from jean.plugins.delegated_identity import refresh_seconds, servers_for, split_delegated
 from jean.plugins.git_resolver import GitMarketplaceResolver
 from jean.plugins.manifest import load_mcp_config, load_plugin_manifest
 from jean.plugins.mcp_client import start_clients
@@ -45,8 +47,46 @@ from jean.slack.mcp import build_slack_mcp
 
 logger = logging.getLogger("jean.server")
 
-# What JeanSession calls to build a client's options: (resume, permission_mode).
-OptionsFactory = Callable[[str | None, str | None], ClaudeAgentOptions]
+# What JeanSession calls to build a client's options:
+# (resume, permission_mode, *, requester=<email the delegated MCP servers act as>).
+OptionsFactory = Callable[..., ClaudeAgentOptions]
+
+# How long a Slack user's email is trusted before it is looked up again. Long enough
+# that a busy thread does not call users.info per message; short enough that a
+# changed or deactivated profile stops being acted as within the hour.
+_EMAIL_CACHE_SECONDS = 3600.0
+
+
+def build_requester_email_for(
+    chat: ChatSurface,
+) -> Callable[[str | None], Awaitable[str | None]]:
+    """Slack user id -> the email a delegated-identity MCP server acts as.
+
+    Returns None -- and so no delegated server for that turn -- when there is no
+    author (a schedule), the profile has no email (missing `users:read.email`, a
+    bot), or the lookup fails. Failing closed is the point: the alternative is
+    acting as somebody else. A failure is logged and not cached, so the next
+    message retries."""
+    cache: dict[str, tuple[float, str | None]] = {}
+
+    async def requester_email_for(author_id: str | None) -> str | None:
+        if not author_id:
+            return None
+        hit = cache.get(author_id)
+        if hit is not None and time.monotonic() - hit[0] < _EMAIL_CACHE_SECONDS:
+            return hit[1]
+        try:
+            info = await chat.user_info(author_id)
+        except Exception as exc:
+            logger.warning("requester email lookup failed for %s: %s", author_id, exc)
+            return None
+        email = (info.get("email") or "").strip().lower() or None
+        if email is None:
+            logger.warning("no email on Slack profile %s; delegated MCP servers off", author_id)
+        cache[author_id] = (time.monotonic(), email)
+        return email
+
+    return requester_email_for
 
 
 class _Store(SessionStore, TranscriptStore, MaintenanceStore, Protocol):
@@ -85,6 +125,10 @@ def build_session_factory(
     # caller without a gate gets the honest default of "nothing pending".
     approval_pending_for: Callable[[str, str], bool] = lambda _c, _t: False,
     metrics: MetricsSink | None = None,
+    # Both None unless a remote MCP server acts as the requester (see
+    # plugins/delegated_identity.py). Left None, no Slack lookup ever happens.
+    requester_email_for: Callable[[str | None], Awaitable[str | None]] | None = None,
+    identity_refresh_seconds: float | None = None,
 ) -> Callable[[str, str], JeanSession]:
     """`store` is handed to JeanSession as both `store=` and `transcripts=`:
     PostgresStore satisfies SessionStore and TranscriptStore structurally, so
@@ -112,6 +156,8 @@ def build_session_factory(
             slow_turn_seconds=settings.slow_turn_seconds,
             approval_pending=lambda: approval_pending_for(channel, thread_ts),
             metrics=metrics,
+            requester_email_for=requester_email_for,
+            identity_refresh_seconds=identity_refresh_seconds,
         )
 
     return session_factory
@@ -249,6 +295,9 @@ async def run() -> None:
     # declared in. `remote_servers` can still read a renamed config (_mcp_json looks
     # for both names), but depending on that would be a trap for the next reader.
     remote = remote_servers(extra_mcp, plugins)
+    # Servers that act as the Slack author get their bearer per session, at connect;
+    # the rest keep the one static credential they were configured with.
+    remote, delegated = split_delegated(remote)
     take_over_plugin_mcp(plugins)
     mcp_servers = {**build_proxy_servers(mcp_clients), **remote}
 
@@ -278,7 +327,12 @@ async def run() -> None:
             store, gate, channel=channel, thread_ts=thread_ts
         )
 
-        def options_factory(resume: str | None, permission_mode: str | None) -> ClaudeAgentOptions:
+        def options_factory(
+            resume: str | None, permission_mode: str | None, requester: str | None = None
+        ) -> ClaudeAgentOptions:
+            # Minted here, at connect: the token's lifetime starts when the client
+            # that carries it opens, which is what identity_refresh_seconds measures.
+            acting_as = servers_for(requester, delegated, now=int(time.time()))
             return build_agent_options(
                 persona_text=persona_text,
                 agent_name=soul_provider().identity.name,
@@ -286,7 +340,7 @@ async def run() -> None:
                 slack_tool_names=slack_tool_names,
                 schedule_server=schedule_server,
                 schedule_tool_names=schedule_tool_names,
-                mcp_servers=mcp_servers,
+                mcp_servers={**mcp_servers, **acting_as},
                 plugins=plugins,
                 settings=settings,
                 resume=resume,
@@ -306,6 +360,8 @@ async def run() -> None:
         local_transcripts=local_transcripts,
         approval_pending_for=gate.pending_for,
         metrics=metrics,
+        requester_email_for=build_requester_email_for(chat) if delegated else None,
+        identity_refresh_seconds=refresh_seconds(delegated),
     )
 
     manager = SessionManager(

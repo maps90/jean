@@ -1196,3 +1196,41 @@ async def test_fresh_session_reads_the_thread_before_answering(tmp_path: Path):
     assert "<thread-history>" in first and "build the Doctor listing dashboard" in first
     assert first.endswith("start again")
     assert second == "and add a filter"  # history is given once, not every turn
+
+
+async def test_silent_reply_and_scheduled_turn_post_nothing(tmp_path: Path):
+    from jean.session.session import SILENT_REPLY
+
+    FakeSdkClient.instances.clear()
+    store = MemoryStore()
+    chat = FakeChat()
+
+    class _Text:
+        text = SILENT_REPLY
+
+    class AssistantMessage:  # matched by class name, like the real SDK message
+        content = [_Text()]
+
+    class SilentClient(FakeSdkClient):
+        async def receive_response(self):
+            yield AssistantMessage()
+            yield FakeResultMessage(session_id="sdk-session-abc")
+
+    def factory(*, options):
+        c = SilentClient(options=options)
+        return c
+
+    session = JeanSession(
+        "C1",
+        "111.0",
+        store=store,
+        chat=chat,
+        options_factory=lambda resume, mode=None: {"resume": resume, "mode": mode},
+        client_factory=factory,
+        transcripts=store,
+        local=LocalTranscripts(cli_home=tmp_path, cwd=Path("/w")),
+        max_transcript_bytes=MAX_TRANSCRIPT_BYTES,
+        slow_turn_seconds=0.0001,
+    )
+    await session.run_turn("KB digest", trigger="schedule")
+    assert chat.replies == []

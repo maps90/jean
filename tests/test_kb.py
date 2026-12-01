@@ -76,3 +76,23 @@ async def test_kb_tools_report_links():
     write = next(t for t in tools if t.name == "kb_write")
     out = await write.handler({"title": "Staging 404s", "html": "<p>fix</p>"})
     assert "created Staging 404s: https://docs.example/" in out["content"][0]["text"]
+
+
+async def test_kb_hint_lists_matching_topics_and_skips_empty_messages():
+    from jean.kb.hints import kb_hint, keywords
+
+    drive = FakeDrive()
+    kb = DriveKnowledgeBase(drive, FOLDER)
+    await kb.write("ClickHouse appointment queries", "<p>sql</p>")
+
+    # The fake matches only exact names, so point the lookup at that.
+    async def search_any(terms, limit=5):
+        return [{"title": "ClickHouse appointment queries", "link": "https://docs.example/d1"}]
+
+    kb.search_any = search_any  # type: ignore[method-assign]
+    hint = kb_hint(kb)
+    block = await hint("<@U1> how many appointments per facility from clickhouse?")
+    assert block and "<kb-hits>" in block and "ClickHouse appointment queries" in block
+    assert await hint("ok thx") is None
+    assert "appointments" in keywords("how many appointments per facility")
+    assert "<@U1>" not in " ".join(keywords("<@U1> hello facility"))

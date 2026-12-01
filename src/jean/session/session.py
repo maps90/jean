@@ -6,7 +6,7 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from jean.metrics.null import NullMetrics
@@ -71,6 +71,10 @@ SPEAKING_TOOLS = frozenset(
 # Posted mid-turn when a turn outruns `slow_turn_seconds`. Deliberately vague about
 # what is happening: jean cannot see inside the model's reasoning, and inventing a
 # progress claim it cannot substantiate would be worse than saying nothing precise.
+# A final reply that is exactly this posts nothing. For scheduled jobs whose
+# output lives elsewhere (a KB digest writes Docs); people never see the word.
+SILENT_REPLY = "NO_REPLY"
+
 SLOW_TURN_NOTICE = "_on it \u2014 this one's taking a while, still working._"
 
 # Said instead of SLOW_TURN_NOTICE when the turn is parked on the approval gate.
@@ -194,6 +198,7 @@ class JeanSession:
         # lookup is noise, and the persona instruction says as much -- what needs
         # acknowledging is the turn that runs long enough to look broken.
         slow_turn_seconds: float = 20.0,
+        kb_hint: Callable[[str], Awaitable[str | None]] | None = None,
         # Reports whether this thread has an approval outstanding. Injected rather
         # than reached for: session/ must not import the gate (CLAUDE.md layering),
         # and a default of "nothing pending" keeps single-process and test wiring
@@ -207,6 +212,7 @@ class JeanSession:
         self._thread_ts = thread_ts
         self._store = store
         self._chat = chat
+        self._kb_hint = kb_hint
         self._options_factory = options_factory
         self._client_factory = client_factory
         self._transcripts = transcripts
@@ -521,6 +527,11 @@ class JeanSession:
         which path delivered the answer is worth knowing and is not a defect; the
         turn log's `spoke=` field is the same signal in aggregate.
         """
+        if final_text is not None and final_text.strip() == SILENT_REPLY:
+            # The agent chose to say nothing (a scheduled job with nothing for
+            # people to read). Honour it: no message, and no "empty turn" notice.
+            logger.info("turn on %s/%s ended silently", self._channel, self._thread_ts)
+            return "silent"
         if final_text is None:
             logger.warning(
                 "turn on %s/%s produced neither a jean_slack call nor any text; posting a "
@@ -625,7 +636,8 @@ class JeanSession:
         cost_usd: float | None = None
         rate_limited = False
         heads_up: asyncio.Task[None] | None = None
-        if self._slow_turn_seconds > 0:
+        # Nobody is waiting on a scheduled run, so a progress message there is noise.
+        if self._slow_turn_seconds > 0 and trigger == "human":
             heads_up = asyncio.create_task(self._heads_up_after(self._slow_turn_seconds))
         await self._chat.set_status(self._channel, self._thread_ts, "is thinking...")
         try:
@@ -675,6 +687,11 @@ class JeanSession:
             assistant_msgs = 0
             spoke = False  # did this turn call a tool the human can read?
             final_text: str | None = None
+            if self._kb_hint is not None and trigger == "human":
+                with contextlib.suppress(Exception):
+                    hint = await self._kb_hint(text)
+                    if hint:
+                        text = f"{hint}\n\n{text}"
             if getattr(self, "_needs_history", False):
                 self._needs_history = False
                 text = await self._with_thread_history(text)

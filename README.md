@@ -75,8 +75,13 @@ Create a Slack app (Socket Mode, not HTTP events) with these OAuth scopes:
 - `channels:history` -- to read messages in public channels (`read_channel`,
   `read_thread`)
 - `channels:read` -- to turn `#channel-name` into the id the API wants
+- `groups:history` / `groups:read` -- the same for private channels the bot is
+  invited to
 - `im:history` -- to see DMs
+- `files:read` -- to download files people post (`download_file`); without it
+  the agent sees a file's name but cannot open it
 - `files:write` -- to upload files
+- `users:read` (+ `users:read.email` for emails) -- `lookup_user`
 - `reactions:write` -- to react/unreact
 - `assistant:write` *(optional)* -- shows the "is thinking..." status in
   Slack's AI-assistant UI; jean degrades gracefully (silently) without it
@@ -88,7 +93,8 @@ should watch, and optionally DM it directly.
 
 Adding scopes requires re-installing the app for them to take effect.
 
-The read tools reach **only public channels the bot has been invited to** --
+The read tools (`read_channel`, `read_thread`, `read_link`, `download_file`) reach
+**only channels the bot has been invited to**, public or private --
 Slack refuses everything else, so the invite list is the real control surface.
 Size it knowingly: anything jean can read, jean can be asked to summarize into
 another thread.

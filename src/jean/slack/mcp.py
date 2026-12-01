@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server, tool
@@ -67,12 +68,28 @@ _READ_THREAD_SCHEMA = {
 }
 
 
+# https://<workspace>.slack.com/archives/<channel>/p<ts without the dot>[?thread_ts=<ts>]
+_PERMALINK = re.compile(
+    r"/archives/([CGD][A-Z0-9]+)/p(\d{10})(\d{6})(?:\?.*?thread_ts=(\d+\.\d+))?"
+)
+
+
+def parse_permalink(link: str) -> tuple[str, str, str | None] | None:
+    """(channel, message ts, parent thread ts or None) from a Slack message link."""
+    match = _PERMALINK.search(link)
+    if not match:
+        return None
+    channel, secs, micros, parent = match.groups()
+    return channel, f"{secs}.{micros}", parent
+
+
 def build_slack_mcp(
     chat: ChatSurface,
     gate: ApprovalGate,
     *,
     channel: str,
     thread_ts: str,
+    download_dir: str = "slack-files",
 ) -> tuple[Any, list[str], list[SdkMcpTool]]:
     """Build the in-process `jean_slack` MCP server for ONE Slack thread.
 
@@ -170,6 +187,45 @@ def build_slack_mcp(
             return _error(str(exc))
         return {"content": [{"type": "text", "text": rendered}]}
 
+    async def _download_file(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            path, ref = await chat.download_file(str(args["file_id"]), download_dir)
+        except ChatReadError as exc:
+            return _error(f"could not download that file ({exc.code}): {exc}")
+        text = f"saved {ref.name} ({ref.mimetype or 'unknown type'}, {ref.size} bytes) to {path}"
+        return {"content": [{"type": "text", "text": text}]}
+
+    async def _read_link(args: dict[str, Any]) -> dict[str, Any]:
+        parsed = parse_permalink(str(args["link"]))
+        if parsed is None:
+            return _error("not a Slack message link (expected .../archives/<channel>/p<digits>)")
+        target, ts, parent = parsed
+        try:
+            # replies(ts=<parent>) returns the whole thread; for a top-level message
+            # it returns that message plus any replies under it.
+            messages, has_more = await chat.thread_replies(
+                target, parent or ts, limit=int(args.get("limit") or 50)
+            )
+            rendered = render_messages(
+                messages, timezone=str(args.get("timezone") or "UTC"), truncated=has_more
+            )
+        except ChatReadError as exc:
+            return _error(f"could not read that message ({exc.code}): {exc}")
+        except TimeWindowError as exc:
+            return _error(str(exc))
+        return {
+            "content": [{"type": "text", "text": f"channel={target} linked ts={ts}\n{rendered}"}]
+        }
+
+    async def _lookup_user(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            info = await chat.user_info(str(args["user"]))
+        except ChatReadError as exc:
+            return _error(f"could not look up that user ({exc.code}): {exc}")
+        return {
+            "content": [{"type": "text", "text": "\n".join(f"{k}: {v}" for k, v in info.items())}]
+        }
+
     tools = [
         tool("reply", "Reply in the current Slack thread. Text is markdown.", {"text": str})(
             _reply
@@ -190,7 +246,7 @@ def build_slack_mcp(
         )(_request_approval),
         tool(
             "read_channel",
-            "Read recent messages from a public Slack channel this app has been "
+            "Read recent messages from a channel (public or private) this app has been "
             "invited to. Returns each message with its ts, which you pass to "
             "read_thread to open a thread.",
             _READ_CHANNEL_SCHEMA,
@@ -200,6 +256,36 @@ def build_slack_mcp(
             "Read the replies under one message, given the channel and the parent message's ts.",
             _READ_THREAD_SCHEMA,
         )(_read_thread),
+        tool(
+            "read_link",
+            "Open a Slack message link (https://<workspace>.slack.com/archives/C.../p...) "
+            "and read that message with its thread.",
+            {
+                "type": "object",
+                "properties": {
+                    "link": {"type": "string"},
+                    "timezone": {"type": "string", "description": "IANA timezone, default UTC"},
+                    "limit": {"type": "integer", "description": "max messages, default 50"},
+                },
+                "required": ["link"],
+            },
+        )(_read_link),
+        tool(
+            "download_file",
+            "Download a Slack file to local disk so you can open it (Read, unzip, parse). "
+            "File ids appear as [file id=F...] in messages you read and as <attachment "
+            "id=...> on the message that addressed you. Returns the local path.",
+            {
+                "type": "object",
+                "properties": {"file_id": {"type": "string"}},
+                "required": ["file_id"],
+            },
+        )(_download_file),
+        tool(
+            "lookup_user",
+            "Look up a Slack user by id (U... or <@U...>): name, title, email, timezone.",
+            {"type": "object", "properties": {"user": {"type": "string"}}, "required": ["user"]},
+        )(_lookup_user),
     ]
 
     server = create_sdk_mcp_server("jean_slack", tools=tools)

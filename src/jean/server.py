@@ -264,7 +264,12 @@ async def run() -> None:
         # in-process closures, not a child process.
         can_use_tool = build_can_use_tool(gate, channel=channel, thread_ts=thread_ts)
         slack_server, slack_tool_names, _tools = build_slack_mcp(
-            chat, gate, channel=channel, thread_ts=thread_ts
+            chat,
+            gate,
+            channel=channel,
+            thread_ts=thread_ts,
+            # Under the agent's cwd, so its own file tools can open what it downloads.
+            download_dir=str(settings.home / "workspaces" / "slack-files"),
         )
         # Bound per session for the same reason as the Slack server: a schedule
         # must be created in the thread that asked for it, and a shared routing

@@ -288,6 +288,13 @@ class SlackSurface:
         target.write_bytes(data)
         return str(target), ref
 
+    async def is_bot_user(self, user_id: str) -> bool:
+        """Is this Slack user a bot (or Slackbot)? Raises on a failed lookup."""
+        if user_id == "USLACKBOT":
+            return True
+        resp = await self._client.users_info(user=user_id)
+        return bool((resp.get("user") or {}).get("is_bot"))
+
     async def user_info(self, user_id: str) -> dict[str, str]:
         try:
             resp = await self._client.users_info(user=user_id.strip().strip("<@>"))

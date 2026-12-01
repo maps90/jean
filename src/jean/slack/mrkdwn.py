@@ -66,3 +66,43 @@ def chunk_text(text: str, max: int = 39000) -> list[str]:
     if remaining:
         chunks.append(remaining)
     return chunks
+
+
+# Slack's markdown block caps `text` at 12,000 characters (and the same total
+# across a message's markdown blocks), so each message carries one block well
+# under it.
+MARKDOWN_BLOCK_MAX = 11000
+
+
+def chunk_markdown(md: str, max: int = MARKDOWN_BLOCK_MAX) -> list[str]:
+    """Split markdown into pieces of at most `max` chars for Slack markdown blocks.
+
+    Breaks on a blank line OUTSIDE a fenced code block, so a table or a code
+    fence is never cut in half (half a fence renders the rest of the message as
+    code). Falls back to the last newline, then a hard cut, only when a single
+    paragraph or fence is itself longer than `max`. Never loses or reorders
+    characters: `"".join(chunk_markdown(md, max=n)) == md`.
+    """
+    if len(md) <= max:
+        return [md]
+    chunks: list[str] = []
+    remaining = md
+    while len(remaining) > max:
+        window = remaining[:max]
+        split_at = -1
+        in_fence = False
+        pos = 0
+        for line in window.splitlines(keepends=True):
+            pos += len(line)
+            if line.lstrip().startswith("```"):
+                in_fence = not in_fence
+            elif not in_fence and line.strip() == "" and pos < len(window):
+                split_at = pos
+        if split_at <= 0:
+            nl = window.rfind("\n")
+            split_at = nl + 1 if nl > 0 else max
+        chunks.append(remaining[:split_at])
+        remaining = remaining[split_at:]
+    if remaining:
+        chunks.append(remaining)
+    return chunks

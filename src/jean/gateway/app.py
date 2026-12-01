@@ -63,9 +63,7 @@ def help_text(agent_name: str) -> str:
 
 
 class _Manager(Protocol):
-    async def handle(
-        self, channel: str, thread_ts: str, text: str, *, author_id: str | None = None
-    ) -> None: ...
+    async def handle(self, channel: str, thread_ts: str, text: str) -> None: ...
 
 
 class _Gate(Protocol):

@@ -87,7 +87,7 @@ def _session(chat, stream, tmp_path):
         "111.0",
         store=store,
         chat=chat,
-        options_factory=lambda resume, mode=None, requester=None: {"resume": resume, "mode": mode},
+        options_factory=lambda resume, mode=None: {"resume": resume, "mode": mode},
         client_factory=_client_factory(stream),
         transcripts=store,
         local=LocalTranscripts(cli_home=tmp_path, cwd=Path("/w")),

@@ -93,6 +93,15 @@ should watch, and optionally DM it directly.
 
 Adding scopes requires re-installing the app for them to take effect.
 
+### Knowledge base (optional)
+
+Set `JEAN_KB_FOLDER_ID`, `JEAN_KB_GATEWAY_URL` and `JEAN_KB_GATEWAY_TOKEN` to give the
+agent `kb_search`, `kb_read` and `kb_write`: a knowledge base of Google Docs (one per
+topic, plus an auto-maintained "KB Index") in that Drive folder, reached through an
+MCP gateway that serves `gdrive__*`/`gdocs__*` tools. `kb_write` runs without
+approval because it can only create or replace Docs in that one folder; the folder
+comes from config, never from the model.
+
 ### Approvals: per call, per thread, and critical
 
 A RISKY tool call asks an approver. The card offers **Approve**, **Approve for this

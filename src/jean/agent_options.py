@@ -131,6 +131,8 @@ def build_agent_options(
     mcp_servers: dict[str, Any],
     schedule_server: Any = None,
     schedule_tool_names: list[str] | None = None,
+    kb_server: Any = None,
+    kb_tool_names: list[str] | None = None,
     plugins: list[ResolvedPlugin],
     settings: Settings,
     resume: str | None,
@@ -157,10 +159,12 @@ def build_agent_options(
     jean_servers: dict[str, Any] = {"jean_slack": slack_server}
     if schedule_server is not None:
         jean_servers["jean_schedule"] = schedule_server
+    if kb_server is not None:
+        jean_servers["jean_kb"] = kb_server
     return ClaudeAgentOptions(
         system_prompt=compose_system_prompt(persona_text, name=agent_name),
         mcp_servers={**jean_servers, **mcp_servers},
-        allowed_tools=[*slack_tool_names, *(schedule_tool_names or [])],
+        allowed_tools=[*slack_tool_names, *(schedule_tool_names or []), *(kb_tool_names or [])],
         plugins=[{"type": "local", "path": p.path} for p in plugins],
         skills="all",
         strict_mcp_config=False,

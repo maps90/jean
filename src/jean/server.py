@@ -18,6 +18,9 @@ from jean.config import Settings
 from jean.db.postgres import PostgresStore
 from jean.gateway.app import Gateway, register
 from jean.health import ErrorOnlyAccessLogger, make_health_app
+from jean.kb.gateway import http_gateway
+from jean.kb.mcp import build_kb_mcp
+from jean.kb.store import DriveKnowledgeBase
 from jean.maintenance.cleanup import CleanupScheduler
 from jean.metrics.prometheus import PrometheusMetrics
 from jean.persona.extract import load_soul_data
@@ -253,6 +256,15 @@ async def run() -> None:
     take_over_plugin_mcp(plugins)
     mcp_servers = {**build_proxy_servers(mcp_clients), **remote}
 
+    # One KB server for every session: its tools do not depend on the thread.
+    kb_server, kb_tool_names = None, None
+    if settings.kb_folder_id and settings.kb_gateway_url and settings.kb_gateway_token:
+        kb = DriveKnowledgeBase(
+            http_gateway(settings.kb_gateway_url, settings.kb_gateway_token), settings.kb_folder_id
+        )
+        kb_server, kb_tool_names, _kb_tools = build_kb_mcp(kb)
+        logger.info("knowledge base: enabled (folder %s)", settings.kb_folder_id)
+
     def options_factory_for(channel: str, thread_ts: str) -> OptionsFactory:
         # Everything the MCP tools and the permission hook need to know which
         # Slack thread they act in is bound HERE, per session -- never read from
@@ -287,6 +299,8 @@ async def run() -> None:
                 slack_tool_names=slack_tool_names,
                 schedule_server=schedule_server,
                 schedule_tool_names=schedule_tool_names,
+                kb_server=kb_server,
+                kb_tool_names=kb_tool_names,
                 mcp_servers=mcp_servers,
                 plugins=plugins,
                 settings=settings,

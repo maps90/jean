@@ -51,12 +51,13 @@ async def test_reply_converts_markdown_and_returns_first_ts():
     assert client.posted[0]["channel"] == "C1"
     assert client.posted[0]["thread_ts"] == "111.0"
     assert client.posted[0]["text"] == "*bold* text"
+    assert client.posted[0]["blocks"] == [{"type": "markdown", "text": "**bold** text"}]
 
 
 async def test_reply_chunks_long_text_into_multiple_messages():
     client = FakeWebClient()
     surface = SlackSurface(client)
-    long_text = "x" * 39100  # over the default 39000-char chunk_text limit
+    long_text = "x" * 39100  # over the markdown block limit
     ts = await surface.reply("C1", "111.0", long_text)
     assert len(client.posted) > 1
     assert ts == "100.1"
@@ -77,6 +78,7 @@ async def test_edit_converts_markdown():
     assert client.updated[0]["channel"] == "C1"
     assert client.updated[0]["ts"] == "111.0"
     assert client.updated[0]["text"] == "_already mrkdwn_ and *bold*"
+    assert client.updated[0]["blocks"][0]["type"] == "markdown"
 
 
 async def test_upload_with_path():
@@ -130,3 +132,30 @@ async def test_set_status_swallows_errors():
     surface = SlackSurface(client)
     await surface.set_status("C1", "111.0", "is thinking...")  # must not raise
     assert len(client.statuses) == 1
+
+
+async def test_reply_keeps_a_table_and_code_fence_whole_across_chunks():
+    from jean.slack.mrkdwn import chunk_markdown
+
+    table = "| a | b |\n|---|---|\n" + "| 1 | 2 |\n" * 50
+    fence = "```sql\n" + "SELECT 1;\n" * 50 + "```\n"
+    md = "intro\n\n" + table + "\n" + fence + "\noutro\n"
+    chunks = chunk_markdown(md, max=len(table) + 20)
+    assert "".join(chunks) == md
+    for c in chunks:
+        assert c.count("```") % 2 == 0  # never half a fence
+
+
+async def test_reply_falls_back_to_mrkdwn_when_slack_rejects_the_block():
+    from slack_sdk.errors import SlackApiError
+
+    class Rejecting(FakeWebClient):
+        async def chat_postMessage(self, **kwargs):
+            if "blocks" in kwargs:
+                raise SlackApiError("bad", {"ok": False, "error": "invalid_blocks"})
+            return await super().chat_postMessage(**kwargs)
+
+    client = Rejecting()
+    ts = await SlackSurface(client).reply("C1", "111.0", "**bold**")
+    assert ts == "100.1"
+    assert client.posted == [{"channel": "C1", "thread_ts": "111.0", "text": "*bold*"}]

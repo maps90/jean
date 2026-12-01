@@ -98,12 +98,24 @@ def test_mcp_apply_tool_is_risky():
 
 
 def test_portico_google_writes_are_risky_and_reads_safe():
-    for tool in ("gdocs__append_text", "gdocs__insert_text", "gsheets__append_values",
-                 "gsheets__update_values", "gslides__create_slide", "gdrive__create_permission",
-                 "gdrive__delete_file", "gdrive__update_file"):
+    for tool in (
+        "gdocs__append_text",
+        "gdocs__insert_text",
+        "gsheets__append_values",
+        "gsheets__update_values",
+        "gslides__create_slide",
+        "gdrive__create_permission",
+        "gdrive__delete_file",
+        "gdrive__update_file",
+    ):
         assert classify_risk(f"mcp__portico__{tool}", {}) is Risk.RISKY, tool
-    for tool in ("gdrive__search_files", "gdrive__read_sheet", "gdrive__list_permissions",
-                 "gdrive__download_file", "gdocs__get_document"):
+    for tool in (
+        "gdrive__search_files",
+        "gdrive__read_sheet",
+        "gdrive__list_permissions",
+        "gdrive__download_file",
+        "gdocs__get_document",
+    ):
         assert classify_risk(f"mcp__portico__{tool}", {}) is Risk.SAFE, tool
 
 

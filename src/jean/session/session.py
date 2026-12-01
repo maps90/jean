@@ -499,7 +499,7 @@ class JeanSession:
         at every effort level tried -- so jean delivers it instead of insisting on a
         tool call it cannot guarantee. The result is byte-identical either way: this
         and `mcp__jean_slack__reply` both go through `chat.reply`, so the same
-        md_to_mrkdwn + chunk_text conversion applies. Only called when the agent did
+        markdown-block rendering applies. Only called when the agent did
         NOT speak for itself, so it never double-posts.
 
         Not best-effort: unlike a status or a reaction this IS the answer, so a

@@ -9,7 +9,7 @@ from typing import Any
 from slack_sdk.errors import SlackApiError
 
 from jean.ports import ChatReadError, FileRef, Message
-from jean.slack.mrkdwn import chunk_text, md_to_mrkdwn
+from jean.slack.mrkdwn import chunk_markdown, chunk_text, md_to_mrkdwn
 
 # A Slack conversation id, which is passed through untouched. Slack itself decides
 # whether the bot may read it (it must be a member), so the agent gets Slack's own
@@ -40,6 +40,26 @@ async def _aiohttp_fetch(url: str, token: str) -> bytes:
         if resp.content_type == "text/html" and "files.slack.com" in url:
             raise RuntimeError("Slack returned its login page -- is files:read granted?")
         return await resp.read()
+
+
+# An edit replaces ONE message, so it cannot spill into a second one.
+MARKDOWN_EDIT_MAX = 11000
+# Errors that mean "this surface or payload does not take the markdown block".
+_BLOCK_ERRORS = {"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long"}
+
+
+def _fallback(md: str) -> str:
+    """The plain `text` Slack shows in notifications and to clients that do not
+    render blocks. Kept short: the block carries the real content."""
+    plain = md_to_mrkdwn(md)
+    return plain if len(plain) <= 3000 else plain[:2997] + "..."
+
+
+def _block_rejected(exc: SlackApiError) -> bool:
+    response = getattr(exc, "response", None)
+    with contextlib.suppress(AttributeError, TypeError):
+        return (response.get("error") if response is not None else None) in _BLOCK_ERRORS
+    return False
 
 
 def _file_ref(raw: dict[str, Any]) -> FileRef:
@@ -89,20 +109,52 @@ class SlackSurface:
         self._channel_ids: dict[str, str] = {}
 
     async def reply(self, channel: str, thread_ts: str, text: str) -> str:
-        mrkdwn = md_to_mrkdwn(text)
+        """Post markdown as Slack's native `markdown` block, so tables, headings and
+        fenced code (with a language tag) render as Slack renders them, instead of
+        the lossy mrkdwn conversion. If Slack refuses the block (an older surface,
+        a malformed table), that piece goes out the old way rather than not at all."""
         first_ts: str | None = None
-        for chunk in chunk_text(mrkdwn):
+        for chunk in chunk_markdown(text):
+            ts = await self._post_markdown(channel, thread_ts, chunk)
+            if first_ts is None:
+                first_ts = ts
+        if first_ts is None:  # pragma: no cover -- chunk_markdown always returns >=1 chunk
+            raise RuntimeError("reply() posted no chunks; chunk_markdown must yield at least one")
+        return first_ts
+
+    async def _post_markdown(self, channel: str, thread_ts: str, md: str) -> str:
+        try:
             resp = await self._client.chat_postMessage(
-                channel=channel, thread_ts=thread_ts, text=chunk
+                channel=channel,
+                thread_ts=thread_ts,
+                text=_fallback(md),
+                blocks=[{"type": "markdown", "text": md}],
+            )
+            return resp["ts"]
+        except SlackApiError as exc:
+            if not _block_rejected(exc):
+                raise
+        first_ts: str | None = None
+        for piece in chunk_text(md_to_mrkdwn(md)):
+            resp = await self._client.chat_postMessage(
+                channel=channel, thread_ts=thread_ts, text=piece
             )
             if first_ts is None:
                 first_ts = resp["ts"]
-        if first_ts is None:  # pragma: no cover -- chunk_text always returns >=1 chunk
-            raise RuntimeError("reply() posted no chunks; chunk_text must yield at least one")
-        return first_ts
+        return str(first_ts)
 
     async def edit(self, channel: str, ts: str, text: str) -> None:
-        await self._client.chat_update(channel=channel, ts=ts, text=md_to_mrkdwn(text))
+        try:
+            await self._client.chat_update(
+                channel=channel,
+                ts=ts,
+                text=_fallback(text),
+                blocks=[{"type": "markdown", "text": text[:MARKDOWN_EDIT_MAX]}],
+            )
+        except SlackApiError as exc:
+            if not _block_rejected(exc):
+                raise
+            await self._client.chat_update(channel=channel, ts=ts, text=md_to_mrkdwn(text))
 
     async def upload(
         self,

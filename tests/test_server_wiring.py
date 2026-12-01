@@ -136,7 +136,7 @@ def test_build_session_factory_wires_transcript_store_and_local(tmp_path):
     def options_factory_for(channel, thread_ts):
         bound.append((channel, thread_ts))
 
-        def options_factory(resume, permission_mode, requester=None):
+        def options_factory(resume, permission_mode):
             raise NotImplementedError
 
         return options_factory

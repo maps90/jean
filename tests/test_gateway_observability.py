@@ -12,9 +12,7 @@ class FakeManager:
     def __init__(self):
         self.calls: list[tuple[str, str, str]] = []
 
-    async def handle(
-        self, channel: str, thread_ts: str, text: str, *, author_id: str | None = None
-    ) -> None:
+    async def handle(self, channel: str, thread_ts: str, text: str) -> None:
         self.calls.append((channel, thread_ts, text))
 
 

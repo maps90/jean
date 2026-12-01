@@ -152,6 +152,10 @@ class ApprovalCoordinator(Protocol):
     async def get_pending(
         self, approval_id: str
     ) -> tuple[str, str, str] | None: ...  # (channel, thread_ts, summary)
+    async def thread_grant(self, channel: str, thread_ts: str, since: float) -> str | None:
+        """The approver of the newest "approve for this thread" decision in this
+        thread resolved after `since` (epoch seconds), or None."""
+        ...
 
 
 @runtime_checkable

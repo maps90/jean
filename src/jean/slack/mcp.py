@@ -142,7 +142,21 @@ def build_slack_mcp(
         return {"content": [{"type": "text", "text": "unreacted"}]}
 
     async def _request_approval(args: dict[str, Any]) -> dict[str, Any]:
-        decision = await gate.request(channel, thread_ts, args["summary"])
+        critical = bool(args.get("critical"))
+        if not critical:
+            # A live thread grant already covers non-critical work here; asking
+            # again is exactly the micro-approval loop grants exist to end.
+            granted_by = await gate.active_grant(channel, thread_ts)
+            if granted_by:
+                return {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"approved by {granted_by} (thread grant still active)",
+                        }
+                    ]
+                }
+        decision = await gate.request(channel, thread_ts, args["summary"], critical=critical)
         verb = "approved" if decision.approved else "denied"
         return {"content": [{"type": "text", "text": f"{verb} by {decision.by}"}]}
 
@@ -241,8 +255,19 @@ def build_slack_mcp(
         tool(
             "request_approval",
             "Ask a human approver before taking a mutating/side-effecting action. "
-            "Blocks until a decision is made or the request times out.",
-            {"summary": str},
+            "Blocks until a decision is made or the request times out. If an approver "
+            "already approved this thread's work, non-critical requests return approved "
+            "at once. Set critical: true for security-critical actions (secrets, "
+            "production changes, deletes, merges, sharing outside the company, "
+            "production IPs): those always ask.",
+            {
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string"},
+                    "critical": {"type": "boolean", "description": "default false"},
+                },
+                "required": ["summary"],
+            },
         )(_request_approval),
         tool(
             "read_channel",

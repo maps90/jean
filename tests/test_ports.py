@@ -70,6 +70,9 @@ class StubCoordinator:
     async def approvers_of(self, approval_id):
         return set()
 
+    async def thread_grant(self, channel, thread_ts, since):
+        return None
+
     async def get_pending(self, approval_id):
         return None
 

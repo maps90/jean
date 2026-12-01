@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 
@@ -11,7 +12,7 @@ from jean.ports import ApprovalCoordinator, ApprovalDecision
 
 logger = logging.getLogger("jean.approval")
 
-ACTION_RE = re.compile(r"^jean_appr:(approve|always|deny):(.+)$")
+ACTION_RE = re.compile(r"^jean_appr:(approve|always|thread|deny):(.+)$")
 
 # (channel, thread_ts, text, blocks) -> posted message ts. Kept as a plain
 # callable (not the concrete Slack client) so approval/ stays free of
@@ -38,7 +39,13 @@ class ApprovalGate:
         timeout_seconds: float,
         manager_provider: ManagerProvider = lambda: None,
         env_approvers: tuple[str, ...] = (),
+        thread_grant_seconds: float = 0.0,
+        clock: Callable[[], float] = time.time,
     ) -> None:
+        # 0 disables thread grants: no "Approve for this thread" button, and
+        # active_grant always answers None.
+        self._thread_grant_seconds = thread_grant_seconds
+        self._clock = clock
         self._post_blocks = post_blocks
         self._update_blocks = update_blocks
         self._coordinator = coordinator
@@ -58,7 +65,16 @@ class ApprovalGate:
         """Does this thread have an approval outstanding on THIS worker?"""
         return self._pending.get((channel, thread_ts), 0) > 0
 
-    async def request(self, channel: str, thread_ts: str, summary: str) -> ApprovalDecision:
+    async def active_grant(self, channel: str, thread_ts: str) -> str | None:
+        """Who granted this thread, if a grant is still live; else None."""
+        if self._thread_grant_seconds <= 0:
+            return None
+        since = self._clock() - self._thread_grant_seconds
+        return await self._coordinator.thread_grant(channel, thread_ts, since)
+
+    async def request(
+        self, channel: str, thread_ts: str, summary: str, *, critical: bool = False
+    ) -> ApprovalDecision:
         approvers = select_approvers(
             summary,
             self._approvers_provider(),
@@ -91,7 +107,16 @@ class ApprovalGate:
         # request dead-ends at timeout instead of resolving.
         await self._coordinator.create(approval_id, channel, thread_ts, summary)
         await self._coordinator.set_approvers(approval_id, approvers)
-        blocks = _build_blocks(approval_id, summary, approvers)
+        blocks = _build_blocks(
+            approval_id,
+            summary,
+            approvers,
+            # A critical request is approved one action at a time: offering a
+            # thread grant there would let one click unlock the very calls the
+            # grant exists to keep asking about.
+            thread_grant_hours=0 if critical else self._thread_grant_seconds / 3600,
+            critical=critical,
+        )
         ts = await self._post_blocks(channel, thread_ts, f"Approval requested: {summary}", blocks)
         key = (channel, thread_ts)
         self._pending[key] = self._pending.get(key, 0) + 1
@@ -136,7 +161,7 @@ class ApprovalGate:
             return "unauthorized"
 
         approved = verb != "deny"
-        scope = "always" if verb == "always" else "once"
+        scope = verb if verb in ("always", "thread") else "once"
         resolved = await self._coordinator.resolve(approval_id, approved, user_id, scope)
         if not resolved:
             return "gone"
@@ -165,6 +190,12 @@ def _resolved_message(summary: str, decision: ApprovalDecision) -> tuple[str, li
     the sentinel "system" on a timeout -- not a Slack id, so never mention it."""
     if decision.by == "system":
         headline, footer = "Approval expired", "No answer in time -- treated as denied."
+    elif decision.approved and decision.scope == "thread":
+        headline = "Approved for this thread"
+        footer = (
+            f"Approved for this thread by <@{decision.by}> -- further work here runs "
+            "without asking, except security-critical actions"
+        )
     elif decision.approved and decision.scope == "always":
         headline = "Always-allowed for this session"
         footer = f"Always-allowed by <@{decision.by}>"
@@ -185,39 +216,61 @@ def _resolved_message(summary: str, decision: ApprovalDecision) -> tuple[str, li
     ]
 
 
-def _build_blocks(approval_id: str, summary: str, approvers: set[str]) -> list[dict]:
+def _build_blocks(
+    approval_id: str,
+    summary: str,
+    approvers: set[str],
+    *,
+    thread_grant_hours: float = 0,
+    critical: bool = False,
+) -> list[dict]:
     # `approvers` is never empty here -- request() fails closed before this.
     mentions = " ".join(f"<@{uid}>" for uid in sorted(approvers))
+    buttons: list[dict] = [
+        {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "Approve"},
+            "style": "primary",
+            "action_id": f"jean_appr:approve:{approval_id}",
+            "value": approval_id,
+        }
+    ]
+    if thread_grant_hours > 0:
+        hours = f"{thread_grant_hours:g}h"
+        buttons.append(
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": f"Approve for this thread ({hours})"},
+                "action_id": f"jean_appr:thread:{approval_id}",
+                "value": approval_id,
+            }
+        )
+    elif not critical:
+        # Grants disabled: keep the older session-scoped "Always allow".
+        buttons.append(
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "Always allow"},
+                "action_id": f"jean_appr:always:{approval_id}",
+                "value": approval_id,
+            }
+        )
+    buttons.append(
+        {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "Deny"},
+            "style": "danger",
+            "action_id": f"jean_appr:deny:{approval_id}",
+            "value": approval_id,
+        }
+    )
+    headline = "*Approval requested (security-critical)*" if critical else "*Approval requested*"
     return [
         {
             "type": "section",
-            "text": {"type": "mrkdwn", "text": f"*Approval requested*\n{summary}"},
+            "text": {"type": "mrkdwn", "text": f"{headline}\n{summary}"},
         },
-        {
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Approve"},
-                    "style": "primary",
-                    "action_id": f"jean_appr:approve:{approval_id}",
-                    "value": approval_id,
-                },
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Always allow"},
-                    "action_id": f"jean_appr:always:{approval_id}",
-                    "value": approval_id,
-                },
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Deny"},
-                    "style": "danger",
-                    "action_id": f"jean_appr:deny:{approval_id}",
-                    "value": approval_id,
-                },
-            ],
-        },
+        {"type": "actions", "elements": buttons},
         {
             "type": "context",
             "elements": [{"type": "mrkdwn", "text": f"Approver(s): {mentions}"}],

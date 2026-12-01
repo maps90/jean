@@ -178,6 +178,9 @@ class SlackSurface:
             kwargs["initial_comment"] = comment
         await self._client.files_upload_v2(**kwargs)
 
+    async def delete(self, channel: str, ts: str) -> None:
+        await self._client.chat_delete(channel=channel, ts=ts)
+
     async def react(self, channel: str, ts: str, emoji: str) -> None:
         await self._client.reactions_add(channel=channel, name=emoji.strip(":"), timestamp=ts)
 

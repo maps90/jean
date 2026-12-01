@@ -33,7 +33,13 @@ class SessionManager:
         self._last_touch: dict[tuple[str, str], float] = {}
 
     async def handle(
-        self, channel: str, thread_ts: str, text: str, *, trigger: str = "human"
+        self,
+        channel: str,
+        thread_ts: str,
+        text: str,
+        *,
+        trigger: str = "human",
+        author_id: str | None = None,
     ) -> None:
         """`trigger` is passed through to the turn for metrics attribution --
         "human" for a Slack message, "schedule" when ScheduleRunner fires one.
@@ -46,7 +52,7 @@ class SessionManager:
                 session = self._session_factory(channel, thread_ts)
                 self._cache[key] = session
             self._last_touch[key] = time.time()
-            await session.run_turn(text, trigger=trigger)
+            await session.run_turn(text, trigger=trigger, author_id=author_id)
             # Re-stamp AFTER the turn, not just before it: a turn that parked on a
             # human approval can run for longer than idle_seconds, and an entry-only
             # stamp would leave the session already idle the moment it finishes --

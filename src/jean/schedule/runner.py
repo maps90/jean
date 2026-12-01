@@ -65,8 +65,15 @@ class ScheduleRunner:
                 self._metrics.schedule_run(status="missed")
                 continue
             try:
+                # A schedule runs as the person who approved it: per-requester MCP
+                # servers (plugins/requester_headers.py) then act as them, not as
+                # nobody and not as whoever spoke last in the thread.
                 await self._handle(
-                    schedule.channel, schedule.thread_ts, schedule.prompt, trigger="schedule"
+                    schedule.channel,
+                    schedule.thread_ts,
+                    schedule.prompt,
+                    trigger="schedule",
+                    author_id=schedule.created_by,
                 )
             except Exception:
                 # One bad schedule must not stop the rest, nor kill the loop.

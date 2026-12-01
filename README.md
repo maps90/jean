@@ -183,6 +183,29 @@ storm.
 > only servers whose token is scoped to what jean should be allowed to do -- the token is
 > the blast radius, because the approval gate is not in this path.
 
+**A server can be told who is asking.** Put `{{slack.user_id}}` and/or
+`{{slack.user_email}}` in a header value and jean fills them in per turn, from the Slack
+event -- never from anything the model reads:
+
+```json
+"gateway": {
+  "type": "http",
+  "url": "https://gateway.internal.example/mcp",
+  "headers": {
+    "Authorization": "Bearer ${GATEWAY_CLIENT_TOKEN}",
+    "X-Gateway-Slack-User": "{{slack.user_id}}",
+    "X-Gateway-Slack-Email": "{{slack.user_email}}"
+  }
+}
+```
+
+The server then acts with that person's own access (a gateway that links Slack users to
+accounts, for example). The email comes from `users.info`, so the bot needs
+`users:read.email`. A different speaker in the thread reopens the session's client with
+their headers (the conversation resumes, nothing is lost). A scheduled prompt runs as the
+person who approved it. A turn with no author gets no such server at all -- it fails
+closed, never as somebody else.
+
 ### 6. Give jean skills: plugin marketplaces
 
 `jean.json` (at `$JEAN_HOME/jean.json`, or `JEAN_PLUGINS_PATH`) lists the plugins jean

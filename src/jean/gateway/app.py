@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from jean.approval.gate import ACTION_RE
@@ -231,17 +231,27 @@ class Gateway:
         return f"unknown command {command!r}"
 
 
-def register(app: Any, gw: Gateway) -> None:
+def register(
+    app: Any, gw: Gateway, *, from_bot: Callable[[dict], Awaitable[bool]] | None = None
+) -> None:
     """Wire the Gateway into a slack_bolt AsyncApp. Not unit-tested (it's the
     bolt seam) -- exercise it via a running app; Gateway's methods above carry
-    all the logic and are fully covered by tests/test_gateway_app.py."""
+    all the logic and are fully covered by tests/test_gateway_app.py.
+
+    `from_bot` decides whether an event was written by a bot (gateway/authorship.py).
+    Without one, any `bot_id` counts as a bot -- the original rule."""
+
+    async def _is_bot(event: dict) -> bool:
+        if from_bot is not None:
+            return await from_bot(event)
+        return event.get("bot_id") is not None
 
     @app.event("app_mention")
     async def _on_app_mention(event: dict) -> None:
         # Only drop other bots' @mentions here -- unlike `message`, a `subtype`
         # (e.g. `file_share`, `thread_broadcast`) can still be a real, addressed
         # mention and must reach `on_mention`.
-        if event.get("bot_id") is not None:
+        if await _is_bot(event):
             return
         channel = event["channel"]
         thread_ts = event.get("thread_ts", event["ts"])
@@ -260,7 +270,7 @@ def register(app: Any, gw: Gateway) -> None:
     async def _on_message(event: dict) -> None:
         # `file_share` is a person posting a file (with or without text) and must
         # reach the agent; every other subtype (edits, joins, deletes) is noise.
-        if event.get("subtype") not in (None, "file_share") or event.get("bot_id") is not None:
+        if event.get("subtype") not in (None, "file_share") or await _is_bot(event):
             return
         channel = event["channel"]
         thread_ts = event.get("thread_ts", event["ts"])

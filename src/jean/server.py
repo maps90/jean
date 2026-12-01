@@ -17,6 +17,7 @@ from jean.approval.gate import ApprovalGate
 from jean.config import Settings
 from jean.db.postgres import PostgresStore
 from jean.gateway.app import Gateway, register
+from jean.gateway.authorship import BotFilter
 from jean.health import ErrorOnlyAccessLogger, make_health_app
 from jean.kb.gateway import http_gateway
 from jean.kb.mcp import build_kb_mcp
@@ -337,7 +338,7 @@ async def run() -> None:
         soul_provider=soul_provider,
         chat=chat,
     )
-    register(app, gw)
+    register(app, gw, from_bot=BotFilter(chat.is_bot_user).from_bot)
 
     tasks = [
         AsyncSocketModeHandler(app, settings.slack_app_token).start_async(),

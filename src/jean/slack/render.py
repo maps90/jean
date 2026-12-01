@@ -45,6 +45,11 @@ def render_messages(
         lines.append(f"[{_when(message.ts, tz, timezone)}] {author} ({', '.join(meta)}) {head}")
         for line in rest.splitlines():
             lines.append(f"{_INDENT}{line}")
+        for f in message.files:
+            # The id is the handle download_file takes; without it a file is visible but unreachable.
+            lines.append(
+                f"{_INDENT}[file id={f.id} name={f.name!r} type={f.mimetype or '?'} size={f.size}]"
+            )
 
     if truncated:
         lines.append("")

@@ -113,6 +113,12 @@ class StubChat:
     async def thread_replies(self, channel, thread_ts, *, limit=50):
         return ([], False)
 
+    async def download_file(self, file_id, dest_dir):
+        raise NotImplementedError
+
+    async def user_info(self, user_id):
+        return {}
+
 
 def test_stub_store_satisfies_session_store_protocol():
     assert isinstance(StubStore(), SessionStore)

@@ -76,7 +76,7 @@ async def test_resolution_pages_until_it_finds_the_channel():
     surface = SlackSurface(web)
     assert await surface.resolve_channel("sre-support") == "C999"
     assert len(web.list_calls) == 2
-    assert web.list_calls[0]["types"] == "public_channel"
+    assert web.list_calls[0]["types"] == "public_channel,private_channel"
 
 
 async def test_resolution_is_cached_so_a_second_read_does_not_rescan():

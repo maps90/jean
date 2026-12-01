@@ -30,6 +30,16 @@ class PruneResult:
     sessions_deleted: int
 
 
+@dataclass(frozen=True)
+class FileRef:
+    """A file attached to a chat message: enough to name it and fetch it later."""
+
+    id: str
+    name: str
+    mimetype: str = ""
+    size: int = 0
+
+
 @dataclass
 class Message:
     """One Slack message, flattened to what the agent actually reads.
@@ -44,6 +54,7 @@ class Message:
     text: str
     thread_ts: str | None = None
     reply_count: int = 0
+    files: tuple[FileRef, ...] = ()
 
 
 class ChatReadError(RuntimeError):
@@ -200,6 +211,11 @@ class ChatSurface(Protocol):
     async def thread_replies(
         self, channel: str, thread_ts: str, *, limit: int = 50
     ) -> tuple[list[Message], bool]: ...
+    async def download_file(self, file_id: str, dest_dir: str) -> tuple[str, FileRef]:
+        """Save a file the app can see under `dest_dir`; return (local path, ref)."""
+        ...
+
+    async def user_info(self, user_id: str) -> dict[str, str]: ...
 
 
 @runtime_checkable

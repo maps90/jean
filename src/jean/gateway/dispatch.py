@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from html import escape
 from typing import Protocol
+
+from jean.ports import FileRef
+
+# A file on the incoming message. The agent fetches it with download_file.
+Attachment = FileRef
 
 # Anything shaped like the author envelope is stripped out of the human's own text
 # before ours is prepended, so a turn carries exactly one and it is always the one
@@ -11,12 +16,6 @@ from typing import Protocol
 # somebody else's id. Slack ids are `[A-Z0-9]+`, but the pattern is deliberately
 # looser than that: it strips the malformed lookalikes too.
 _AUTHOR_TAG_RE = re.compile(r"<\s*slack-author\b[^>]*>", re.IGNORECASE)
-
-
-@dataclass
-class Attachment:
-    name: str
-    path: str
 
 
 class _HandlesTurns(Protocol):
@@ -40,8 +39,9 @@ def build_turn_text(
     persona that reads this id decides nothing security-relevant with it (see
     the trust boundary in CLAUDE.md).
 
-    `<attachment .../>` blocks stay metadata-only, as before -- a plain-text
-    envelope, not a real file transfer (see the plan's self-review).
+    `<attachment .../>` blocks are metadata only: the id is what the agent hands
+    to download_file, so a file is fetched only when the agent actually needs it.
+    The name is user-chosen and escaped, so it cannot close the tag early.
     """
     body = _AUTHOR_TAG_RE.sub("", text) if author_id else text
     parts = []
@@ -50,7 +50,11 @@ def build_turn_text(
     parts.append(body)
     if attachments:
         parts.append(
-            "\n".join(f'<attachment name="{a.name}" path="{a.path}"/>' for a in attachments)
+            "\n".join(
+                f'<attachment id="{escape(a.id)}" name="{escape(a.name)}" '
+                f'type="{escape(a.mimetype)}" size="{a.size}"/>'
+                for a in attachments
+            )
         )
     return "\n\n".join(parts)
 

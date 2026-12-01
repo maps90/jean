@@ -117,6 +117,9 @@ def test_tool_names_are_namespaced_for_allowed_tools():
         "request_approval",
         "read_channel",
         "read_thread",
+        "read_link",
+        "download_file",
+        "lookup_user",
     }
     assert set(tool_names) == {f"mcp__jean_slack__{n}" for n in names}
 

@@ -8,7 +8,7 @@ from jean.approval.gate import ACTION_RE
 from jean.gateway.dispatch import dispatch
 from jean.gateway.engagement import decide, mentions_in
 from jean.persona.model import SoulData
-from jean.ports import ChatSurface, SessionStore
+from jean.ports import ChatSurface, FileRef, SessionStore
 
 logger = logging.getLogger("jean.gateway")
 
@@ -37,6 +37,20 @@ def ephemeral_for(result: str) -> str | None:
     if result == "gone":
         return "This request was already decided or has expired."
     return None
+
+
+def files_of(event: dict[str, Any]) -> tuple[FileRef, ...]:
+    """The files on a Slack message event, as references the agent can download."""
+    return tuple(
+        FileRef(
+            id=str(f["id"]),
+            name=str(f.get("name") or f.get("title") or f["id"]),
+            mimetype=str(f.get("mimetype") or ""),
+            size=int(f.get("size") or 0),
+        )
+        for f in event.get("files") or []
+        if isinstance(f, dict) and f.get("id")
+    )
 
 
 def help_text(agent_name: str) -> str:
@@ -88,6 +102,7 @@ class Gateway:
         text: str,
         author_id: str | None,
         message_ts: str | None = None,
+        files: tuple[FileRef, ...] = (),
     ) -> None:
         """Owns bot-@mentions: routes through `decide()` so authorization (the
         blocked-user check) and partner assignment have one source of truth,
@@ -101,6 +116,7 @@ class Gateway:
             author_id=author_id,
             is_dm=False,
             message_ts=message_ts,
+            files=files,
         )
 
     async def on_message(
@@ -111,6 +127,7 @@ class Gateway:
         author_id: str | None,
         is_dm: bool,
         message_ts: str | None = None,
+        files: tuple[FileRef, ...] = (),
     ) -> None:
         if self._bot_id in mentions_in(text):
             # `on_mention` (app_mention event) already engages + dispatches
@@ -123,6 +140,7 @@ class Gateway:
             author_id=author_id,
             is_dm=is_dm,
             message_ts=message_ts,
+            files=files,
         )
 
     async def _engage(
@@ -134,6 +152,7 @@ class Gateway:
         author_id: str | None,
         is_dm: bool,
         message_ts: str | None = None,
+        files: tuple[FileRef, ...] = (),
     ) -> None:
         partner = await self._store.get_partner(channel, thread_ts)
         decision = decide(
@@ -172,6 +191,7 @@ class Gateway:
             channel=channel,
             thread_ts=thread_ts,
             text=text,
+            attachments=files,
             author_id=author_id,
         )
 
@@ -233,11 +253,14 @@ def register(app: Any, gw: Gateway) -> None:
             # `ts` is THIS message; `thread_ts` is the thread's opening message.
             # The ack belongs on the message that was actually addressed to jean.
             message_ts=event.get("ts"),
+            files=files_of(event),
         )
 
     @app.event("message")
     async def _on_message(event: dict) -> None:
-        if event.get("subtype") is not None or event.get("bot_id") is not None:
+        # `file_share` is a person posting a file (with or without text) and must
+        # reach the agent; every other subtype (edits, joins, deletes) is noise.
+        if event.get("subtype") not in (None, "file_share") or event.get("bot_id") is not None:
             return
         channel = event["channel"]
         thread_ts = event.get("thread_ts", event["ts"])
@@ -249,6 +272,7 @@ def register(app: Any, gw: Gateway) -> None:
             event.get("user"),
             is_dm,
             message_ts=event.get("ts"),
+            files=files_of(event),
         )
 
     @app.action(ACTION_RE)

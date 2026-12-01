@@ -2,22 +2,53 @@ from __future__ import annotations
 
 import contextlib
 import re
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from slack_sdk.errors import SlackApiError
 
-from jean.ports import ChatReadError, Message
+from jean.ports import ChatReadError, FileRef, Message
 from jean.slack.mrkdwn import chunk_text, md_to_mrkdwn
 
-# A Slack conversation id, which is passed through untouched. G/D are matched
-# too even though reads are public-channel-only: letting them through means the
-# agent gets Slack's own honest error rather than a guess made here.
+# A Slack conversation id, which is passed through untouched. Slack itself decides
+# whether the bot may read it (it must be a member), so the agent gets Slack's own
+# honest error rather than a guess made here.
 _CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9]+$")
 _LIST_PAGE = 1000
 
 # Slack allows more, but a bigger page buys context-window pressure, not value.
 READ_LIMIT_MAX = 200
 READ_LIMIT_DEFAULT = 50
+
+# Larger files are refused rather than streamed onto the pod's emptyDir.
+DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
+
+Fetch = Callable[[str, str], Awaitable[bytes]]
+
+
+async def _aiohttp_fetch(url: str, token: str) -> bytes:
+    """GET a Slack-hosted file. `url_private*` needs the bot token as a bearer;
+    without it Slack answers 200 with its HTML login page, not the file."""
+    import aiohttp
+
+    async with (
+        aiohttp.ClientSession() as http,
+        http.get(url, headers={"Authorization": f"Bearer {token}"}) as resp,
+    ):
+        resp.raise_for_status()
+        if resp.content_type == "text/html" and "files.slack.com" in url:
+            raise RuntimeError("Slack returned its login page -- is files:read granted?")
+        return await resp.read()
+
+
+def _file_ref(raw: dict[str, Any]) -> FileRef:
+    return FileRef(
+        id=str(raw.get("id") or ""),
+        name=str(raw.get("name") or raw.get("title") or raw.get("id") or "file"),
+        mimetype=str(raw.get("mimetype") or ""),
+        size=int(raw.get("size") or 0),
+    )
 
 
 def _to_message(raw: dict[str, Any]) -> Message:
@@ -29,6 +60,7 @@ def _to_message(raw: dict[str, Any]) -> Message:
         text=str(raw.get("text") or ""),
         thread_ts=raw.get("thread_ts"),
         reply_count=int(raw.get("reply_count") or 0),
+        files=tuple(_file_ref(f) for f in raw.get("files") or [] if f.get("id")),
     )
 
 
@@ -49,8 +81,9 @@ class SlackSurface:
     """ChatSurface adapter over a Slack `AsyncWebClient` (or any object with
     the same async method surface -- see tests for the fake used here)."""
 
-    def __init__(self, web_client: Any) -> None:
+    def __init__(self, web_client: Any, *, fetch: Fetch = _aiohttp_fetch) -> None:
         self._client = web_client
+        self._fetch = fetch
         # name -> id, for this worker's lifetime. Channel ids are stable, so a
         # cold miss costs one paged scan per worker rather than one per read.
         self._channel_ids: dict[str, str] = {}
@@ -111,7 +144,7 @@ class SlackSurface:
         while True:
             try:
                 page = await self._client.conversations_list(
-                    types="public_channel",
+                    types="public_channel,private_channel",
                     exclude_archived=True,
                     limit=_LIST_PAGE,
                     **({"cursor": cursor} if cursor else {}),
@@ -129,8 +162,8 @@ class SlackSurface:
 
         raise ChatReadError(
             "channel_not_found",
-            f"no public channel named {name_or_id!r} that this app can see -- "
-            "check the name, and that the app is installed with channels:read",
+            f"no channel named {name_or_id!r} that this app can see -- check the "
+            "name; a private channel is visible only once the app is invited to it",
         )
 
     async def history(
@@ -176,6 +209,52 @@ class SlackSurface:
         except SlackApiError as exc:
             raise _read_error(exc) from exc
         return [_to_message(m) for m in (resp.get("messages") or [])], bool(resp.get("has_more"))
+
+    async def download_file(self, file_id: str, dest_dir: str) -> tuple[str, FileRef]:
+        try:
+            info = await self._client.files_info(file=file_id)
+        except SlackApiError as exc:
+            raise _read_error(exc) from exc
+        raw = info.get("file") or {}
+        ref = _file_ref(raw)
+        if ref.size > DOWNLOAD_MAX_BYTES:
+            raise ChatReadError(
+                "file_too_large", f"{ref.name} is {ref.size} bytes; the cap is {DOWNLOAD_MAX_BYTES}"
+            )
+        url = raw.get("url_private_download") or raw.get("url_private")
+        if not url:
+            raise ChatReadError(
+                "no_download_url", f"{ref.name} has no downloadable content (external or deleted?)"
+            )
+        data = await self._fetch(url, str(getattr(self._client, "token", "") or ""))
+        # Only the basename: a file name is user-chosen and must not walk out of dest_dir.
+        safe = Path(ref.name).name.replace("\x00", "")
+        if safe in ("", ".", ".."):
+            safe = ref.id
+        target = Path(dest_dir) / ref.id / safe
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return str(target), ref
+
+    async def user_info(self, user_id: str) -> dict[str, str]:
+        try:
+            resp = await self._client.users_info(user=user_id.strip().strip("<@>"))
+        except SlackApiError as exc:
+            raise _read_error(exc) from exc
+        user = resp.get("user") or {}
+        profile = user.get("profile") or {}
+        fields = {
+            "id": user.get("id"),
+            "name": user.get("name"),
+            "real_name": profile.get("real_name") or user.get("real_name"),
+            "display_name": profile.get("display_name"),
+            "title": profile.get("title"),
+            "email": profile.get("email"),
+            "timezone": user.get("tz"),
+            "is_bot": "true" if user.get("is_bot") else None,
+            "deleted": "true" if user.get("deleted") else None,
+        }
+        return {k: str(v) for k, v in fields.items() if v}
 
     async def set_status(self, channel: str, thread_ts: str, status: str) -> None:
         # Best-effort Slack nicety: the `assistant:write` scope may be absent,

@@ -76,6 +76,10 @@ Slack (Socket Mode)  ── load-balances events across all connected workers �
 | `session/session.py` | One resumable claude-agent turn loop per thread; hydrates/archives its transcript around each turn, dropping a cached client when `turn_seq` or the permission mode moved without it |
 | `session/transcript.py` | Locate/read/write the claude CLI's on-disk transcript for a session id |
 | `session/manager.py` | Per-worker session cache + `ThreadLock` serialization + idle sweep |
+| `sandbox/launch.py` | `jean-cli`, started in place of the claude CLI: clean environment, Landlock, then exec |
+| `sandbox/policy.py` | What the agent may read, write and see, from `Settings` |
+| `sandbox/files.py` | Symlink-safe reads and writes by jean on paths the agent controls |
+| `plugins/mcp_http.py` | Remote MCP servers called by jean, so their tokens never reach the CLI |
 | `gateway/engagement.py` | Pure engagement decision (mention / disengage / DM / reply) |
 | `gateway/dispatch.py` | Inbound message → author + attachment envelope → session turn |
 | `gateway/app.py` | Gateway domain methods + the Slack event/action/command wiring |

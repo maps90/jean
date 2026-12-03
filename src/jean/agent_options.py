@@ -17,6 +17,7 @@ from jean.approval.risk import DENY_MESSAGE, Risk, classify_risk, is_critical
 from jean.config import Settings
 from jean.persona.identity import DEFAULT_AGENT_NAME, compose_system_prompt
 from jean.ports import ApprovalDecision, ResolvedPlugin
+from jean.sandbox.policy import Sandbox, workspaces
 
 logger = logging.getLogger(__name__)
 
@@ -139,9 +140,10 @@ def build_agent_options(
     can_use_tool: CanUseTool,
     permission_mode: str | None = None,
     agent_name: str = DEFAULT_AGENT_NAME,
+    sandbox: Sandbox | None = None,
 ) -> ClaudeAgentOptions:
     """`mcp_servers` are jean's in-process proxies (plugins/mcp_proxy.py) plus any
-    remote http servers -- never a stdio config. A stdio entry here would have the
+    legacy sse servers -- never a stdio config. A stdio entry here would have the
     CLI fork its own copy of that server for every session, which is what the
     proxy exists to prevent.
 
@@ -175,6 +177,8 @@ def build_agent_options(
         model=settings.model,
         # None leaves the CLI's own default in place -- see Settings.effort.
         effort=settings.effort,
-        cwd=str(settings.home / "workspaces"),
+        cwd=str(workspaces(settings)),
+        cli_path=sandbox.cli_path if sandbox else None,
+        env=dict(sandbox.env) if sandbox else {},
         stderr=_log_cli_stderr,
     )

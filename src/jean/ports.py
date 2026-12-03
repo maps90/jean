@@ -191,7 +191,7 @@ class ChatSurface(Protocol):
         channel: str,
         thread_ts: str,
         *,
-        path: str | None = None,
+        path: str | bytes | None = None,
         content: str | None = None,
         filename: str,
         title: str | None = None,

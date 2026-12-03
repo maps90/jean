@@ -32,6 +32,7 @@ from jean.plugins.git_resolver import GitMarketplaceResolver
 from jean.plugins.manifest import load_mcp_config, load_plugin_manifest
 from jean.plugins.mcp_client import start_clients
 from jean.plugins.mcp_config import remote_servers, stdio_servers, take_over_plugin_mcp
+from jean.plugins.mcp_http import keep_fresh, split_remote
 from jean.plugins.mcp_proxy import build_proxy_servers
 from jean.ports import (
     ChatSurface,
@@ -40,6 +41,7 @@ from jean.ports import (
     SessionStore,
     TranscriptStore,
 )
+from jean.sandbox.policy import agent_dirs, build_sandbox, workspaces
 from jean.schedule.mcp import build_schedule_mcp
 from jean.schedule.runner import ScheduleRunner
 from jean.session.manager import SessionManager
@@ -137,6 +139,7 @@ def build_cleanup_scheduler(store: MaintenanceStore, settings: Settings) -> Clea
 
 async def run() -> None:
     settings = Settings.load()
+    sandbox = build_sandbox(settings)
     settings.home.mkdir(parents=True, exist_ok=True)
     settings.cache_dir.mkdir(parents=True, exist_ok=True)
     (settings.home / "workspaces").mkdir(parents=True, exist_ok=True)
@@ -258,7 +261,10 @@ async def run() -> None:
     # for both names), but depending on that would be a trap for the next reader.
     remote = remote_servers(extra_mcp, plugins)
     take_over_plugin_mcp(plugins)
-    mcp_servers = {**build_proxy_servers(mcp_clients), **remote}
+    # Remote servers are called from here too, so their tokens stay in this process.
+    http_clients, legacy_remote = split_remote(remote)
+    await asyncio.gather(*(client.refresh() for client in http_clients))
+    fixed_servers = {**build_proxy_servers(mcp_clients), **legacy_remote}
 
     # One KB server for every session: its tools do not depend on the thread.
     kb_server, kb_tool_names, kb_lookup = None, None, None
@@ -287,7 +293,8 @@ async def run() -> None:
             channel=channel,
             thread_ts=thread_ts,
             # Under the agent's cwd, so its own file tools can open what it downloads.
-            download_dir=str(settings.home / "workspaces" / "slack-files"),
+            download_dir=str(workspaces(settings) / "slack-files"),
+            upload_dirs=agent_dirs(settings),
         )
         # Bound per session for the same reason as the Slack server: a schedule
         # must be created in the thread that asked for it, and a shared routing
@@ -306,7 +313,9 @@ async def run() -> None:
                 schedule_tool_names=schedule_tool_names,
                 kb_server=kb_server,
                 kb_tool_names=kb_tool_names,
-                mcp_servers=mcp_servers,
+                # Rebuilt per connect: a remote server's tools can change (keep_fresh).
+                mcp_servers={**fixed_servers, **build_proxy_servers(http_clients)},
+                sandbox=sandbox,
                 plugins=plugins,
                 settings=settings,
                 resume=resume,
@@ -348,6 +357,7 @@ async def run() -> None:
     tasks = [
         AsyncSocketModeHandler(app, settings.slack_app_token).start_async(),
         manager.run_sweeper(),
+        keep_fresh(http_clients),
     ]
     if settings.cleanup_enabled:
         scheduler = build_cleanup_scheduler(store, settings)

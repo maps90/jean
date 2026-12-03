@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
+
+from jean.sandbox.files import OutsideError, read_within, write_within
+
+logger = logging.getLogger("jean.session")
 
 # One turn writes SEVERAL of these -- the CLI emits an `assistant` record per
 # assistant message (thinking, each tool_use, and finally the answer's text), and
@@ -27,6 +32,8 @@ class LocalTranscripts:
     """
 
     def __init__(self, cli_home: Path, cwd: Path) -> None:
+        # The agent can write here too, so reads and writes must not follow it outside.
+        self._root = cli_home / ".claude"
         self._dir = cli_home / ".claude" / "projects" / self._slug(cwd)
         # sdk_session_id -> the last (size, assistant records) reading taken of it (see
         # sample()). Per-worker, purely derived from the file, and thrown away with the
@@ -44,7 +51,11 @@ class LocalTranscripts:
         path = self.path(sdk_session_id)
         if not path.exists():
             return None
-        return path.read_bytes()
+        try:
+            return read_within(path, [self._root])
+        except OutsideError:
+            logger.error("transcript %s is not a plain file in place -- ignoring it", path)
+            return None
 
     def size(self, sdk_session_id: str) -> int:
         """Bytes currently on disk; 0 when there is no file. A size that stops
@@ -86,9 +97,7 @@ class LocalTranscripts:
         return reading
 
     def write(self, sdk_session_id: str, data: bytes) -> None:
-        path = self.path(sdk_session_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        write_within(self.path(sdk_session_id), data, [self._root])
         # Hydration REPLACES the file, so append-only -- the assumption sample()'s
         # cache rests on -- does not hold across it.
         self._counts.pop(sdk_session_id, None)

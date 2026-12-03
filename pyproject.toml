@@ -18,6 +18,7 @@ dependencies = [
 
 [project.scripts]
 jean = "jean.server:main"
+jean-cli = "jean.sandbox.launch:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -142,6 +142,55 @@ async def test_the_agent_speaking_for_itself_still_wins(tmp_path):
     assert chat.replies == []
 
 
+async def test_an_early_ack_does_not_swallow_the_answer(tmp_path):
+    """ "on it", then the investigation, then the findings as the final message.
+    The ack used to count as the answer, so the findings were never posted."""
+    chat = FakeChat()
+    stream = [
+        AssistantMessage([ToolUseBlock(name="mcp__jean_slack__reply")]),
+        AssistantMessage([TextBlock("checking routes"), ToolUseBlock(name="Bash")]),
+        AssistantMessage([TextBlock("Root cause: the route has no CORS policy.")]),
+        FakeResultMessage("s1"),
+    ]
+    await _run(chat, stream, tmp_path)
+
+    assert [t for _, _, t in chat.replies] == ["Root cause: the route has no CORS policy."]
+
+
+@pytest.mark.parametrize(
+    "after_ack",
+    [
+        # Worked, then answered with `reply` itself: the closing text is a repeat.
+        ["Bash", "mcp__jean_slack__reply"],
+        # Only housekeeping after the answer: still the answer.
+        ["mcp__jean_slack__react", "mcp__jean_kb__kb_write"],
+    ],
+)
+async def test_a_reply_that_is_the_answer_is_not_followed_by_a_second_one(tmp_path, after_ack):
+    chat = FakeChat()
+    stream = [
+        AssistantMessage([ToolUseBlock(name="mcp__jean_slack__reply")]),
+        *[AssistantMessage([ToolUseBlock(name=n)]) for n in after_ack],
+        AssistantMessage([TextBlock("Done.")]),
+        FakeResultMessage("s1"),
+    ]
+    await _run(chat, stream, tmp_path)
+
+    assert chat.replies == []
+
+
+async def test_reply_then_work_then_no_text_posts_no_empty_turn_notice(tmp_path):
+    chat = FakeChat()
+    stream = [
+        AssistantMessage([TextBlock("on it"), ToolUseBlock(name="mcp__jean_slack__reply")]),
+        AssistantMessage([ToolUseBlock(name="Bash")]),
+        FakeResultMessage("s1"),
+    ]
+    await _run(chat, stream, tmp_path)
+
+    assert chat.replies == []
+
+
 # --- the promised-a-file guard ---------------------------------------------
 
 

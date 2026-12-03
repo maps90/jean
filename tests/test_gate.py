@@ -426,3 +426,23 @@ async def test_always_click_by_a_non_approver_is_unauthorized():
     approve_id = _action_id_for(posted[0], "approve")
     await gate.handle_action(approve_id, "U1")
     await waiter
+
+
+async def test_a_long_request_is_split_so_slack_accepts_the_card():
+    """Slack refuses a section over 3000 chars, and a refused card has no buttons."""
+    posted: list[list[dict]] = []
+    updated: list[tuple] = []
+    gate = _make_gate(
+        MemoryStore(), posted, manager="U11111", timeout_seconds=0.01, updated=updated
+    )
+    lines = [f"step {i}: do the thing" for i in range(400)]
+    await gate.request("C1", "111.0", "```\n" + "\n".join(lines) + "\n```")
+
+    for text, blocks in (("", posted[0]), (updated[0][2], updated[0][3])):
+        sections = [b["text"]["text"] for b in blocks if b["type"] == "section"]
+        assert len(sections) > 1
+        assert all(len(s) <= 3000 for s in sections)
+        assert all(s.count("```") % 2 == 0 for s in sections)
+        assert all(any(line in s for s in sections) for line in lines)  # nothing hidden
+        assert len(text) <= 500
+    assert _action_ids(posted[0])

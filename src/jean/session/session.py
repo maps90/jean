@@ -10,7 +10,14 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from jean.metrics.null import NullMetrics
-from jean.ports import ChatSurface, MetricsSink, SessionRow, SessionStore, TranscriptStore
+from jean.ports import (
+    AnsweredTurnError,
+    ChatSurface,
+    MetricsSink,
+    SessionRow,
+    SessionStore,
+    TranscriptStore,
+)
 from jean.session.progress import describe, status_line
 from jean.session.transcript import LocalTranscripts
 
@@ -864,7 +871,7 @@ class JeanSession:
                 count_reliable = assistant_msgs > 0
                 await self._settle(sid, baseline + assistant_msgs, count_reliable=count_reliable)
                 await self._archive(sid)
-        except BaseException:
+        except BaseException as exc:
             # Never leave a poisoned, non-None, un-entered client around: if
             # client creation or any step of the turn raised, every later turn
             # on this thread would reuse that same broken client forever.
@@ -875,6 +882,9 @@ class JeanSession:
                 with contextlib.suppress(Exception):
                     await self._client.__aexit__(None, None, None)
                 self._client = None
+            if outcome != "error" and isinstance(exc, Exception):
+                # The answer was already delivered; only the bookkeeping failed.
+                raise AnsweredTurnError(str(exc)) from exc
             raise
         finally:
             self._busy = False

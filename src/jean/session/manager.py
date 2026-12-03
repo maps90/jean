@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
 
 from jean.ports import ThreadLock
+
+logger = logging.getLogger("jean.session")
 
 
 class SessionManager:
@@ -31,6 +34,8 @@ class SessionManager:
         self._idle_seconds = idle_seconds
         self._cache: dict[tuple[str, str], Any] = {}
         self._last_touch: dict[tuple[str, str], float] = {}
+        # Every turn running or queued on this worker, by the task carrying it.
+        self._inflight: dict[asyncio.Task[Any], tuple[str, str]] = {}
 
     async def handle(
         self, channel: str, thread_ts: str, text: str, *, trigger: str = "human"
@@ -39,6 +44,30 @@ class SessionManager:
         "human" for a Slack message, "schedule" when ScheduleRunner fires one.
         Keyword-only with a default so the gateway, which only ever handles
         people, is untouched."""
+        task = asyncio.current_task()
+        assert task is not None  # always true inside a coroutine
+        self._inflight[task] = (channel, thread_ts)
+        try:
+            await self._run(channel, thread_ts, text, trigger)
+        finally:
+            self._inflight.pop(task, None)
+
+    async def wait_idle(self, timeout: float) -> list[tuple[str, str]]:
+        """Wait for every turn to finish; return the threads still going at `timeout`."""
+        deadline = time.monotonic() + timeout
+        # A loop, because a turn already on its way in can start while we wait.
+        while self._inflight and (left := deadline - time.monotonic()) > 0:
+            await asyncio.wait(list(self._inflight), timeout=left)
+        return list(dict.fromkeys(self._inflight.values()))
+
+    async def cancel_all(self, timeout: float) -> None:
+        tasks = list(self._inflight)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout)
+
+    async def _run(self, channel: str, thread_ts: str, text: str, trigger: str) -> None:
         key = (channel, thread_ts)
         async with self._lock(channel, thread_ts):
             session = self._cache.get(key)
@@ -102,4 +131,9 @@ class SessionManager:
     async def run_sweeper(self, interval: float = 60) -> None:
         while True:
             await asyncio.sleep(interval)
-            await self.sweep()
+            try:
+                await self.sweep()
+            except Exception:
+                # The sweep takes a database lock. A blip there must not end the
+                # process, and every live turn with it; the next pass retries.
+                logger.exception("idle sweep failed")

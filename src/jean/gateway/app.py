@@ -8,7 +8,7 @@ from jean.approval.gate import ACTION_RE
 from jean.gateway.dispatch import dispatch
 from jean.gateway.engagement import decide, mentions_in
 from jean.persona.model import SoulData
-from jean.ports import ChatSurface, FileRef, SessionStore
+from jean.ports import AnsweredTurnError, ChatSurface, FileRef, SessionStore
 
 logger = logging.getLogger("jean.gateway")
 
@@ -16,6 +16,12 @@ logger = logging.getLogger("jean.gateway")
 # `set_status` ("is thinking...") only renders in Slack's Assistant pane, so in a
 # channel there was nothing at all between the question and the first reply.
 ACK_EMOJI = "eyes"
+
+# No exception text: it can carry hostnames, paths or tokens.
+FAILED_TURN_NOTICE = (
+    "Something broke on my side and I didn't finish this. Mention me again to retry; "
+    "if it keeps happening, my logs have the error."
+)
 
 ALLOWED_PERMISSION_MODES = {
     "default",
@@ -129,9 +135,10 @@ class Gateway:
         message_ts: str | None = None,
         files: tuple[FileRef, ...] = (),
     ) -> None:
-        if self._bot_id in mentions_in(text):
+        if not is_dm and self._bot_id in mentions_in(text):
             # `on_mention` (app_mention event) already engages + dispatches
-            # this turn; handling it here too would run it twice.
+            # this turn; handling it here too would run it twice. Not in a DM:
+            # Slack sends no app_mention there, so this is the only delivery.
             return
         await self._engage(
             channel=channel,
@@ -186,14 +193,29 @@ class Gateway:
         if not decision.handle:
             return
         await self._ack(channel, message_ts)
-        await dispatch(
-            self._manager,
-            channel=channel,
-            thread_ts=thread_ts,
-            text=text,
-            attachments=files,
-            author_id=author_id,
-        )
+        try:
+            await dispatch(
+                self._manager,
+                channel=channel,
+                thread_ts=thread_ts,
+                text=text,
+                attachments=files,
+                author_id=author_id,
+            )
+        except AnsweredTurnError:
+            raise  # they have their answer; this one is for the logs
+        except Exception:
+            await self._say_it_failed(channel, thread_ts)
+            raise
+
+    async def _say_it_failed(self, channel: str, thread_ts: str) -> None:
+        """Otherwise a crashed turn is an 'eyes' reaction and then nothing, forever."""
+        if self._chat is None:
+            return
+        try:
+            await self._chat.reply(channel, thread_ts, FAILED_TURN_NOTICE)
+        except Exception:
+            logger.warning("could not report a failed turn on %s/%s", channel, thread_ts)
 
     async def _ack(self, channel: str, message_ts: str | None) -> None:
         """React the instant the message is accepted, so a channel shows the

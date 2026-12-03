@@ -186,7 +186,7 @@ async def test_request_approval_tool_denied():
     _server, _names, tools = build_slack_mcp(chat, gate, channel="C1", thread_ts="111.0")
     request_approval_tool = next(t for t in tools if t.name == "request_approval")
     result = await request_approval_tool.handler({"summary": "delete prod"})
-    assert "denied" in result["content"][0]["text"]
+    assert "Denied by" in result["content"][0]["text"]
 
 
 async def test_two_sessions_reply_to_their_own_thread_no_shared_routing():

@@ -6,6 +6,7 @@ from typing import Any
 from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server, tool
 
 from jean.approval.gate import ApprovalGate
+from jean.approval.policy import deny_reason
 from jean.ports import ChatReadError, ChatSurface
 from jean.slack.render import render_messages
 from jean.slack.timewindow import TimeWindowError, parse_bound
@@ -157,8 +158,8 @@ def build_slack_mcp(
                     ]
                 }
         decision = await gate.request(channel, thread_ts, args["summary"], critical=critical)
-        verb = "approved" if decision.approved else "denied"
-        return {"content": [{"type": "text", "text": f"{verb} by {decision.by}"}]}
+        verdict = f"approved by {decision.by}" if decision.approved else deny_reason(decision)
+        return {"content": [{"type": "text", "text": verdict}]}
 
     def _error(text: str) -> dict[str, Any]:
         return {"content": [{"type": "text", "text": text}], "is_error": True}

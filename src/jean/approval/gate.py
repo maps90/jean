@@ -8,11 +8,17 @@ from collections.abc import Awaitable, Callable
 
 from jean.approval.authz import select_approvers
 from jean.persona.model import ApproverEntry
-from jean.ports import ApprovalCoordinator, ApprovalDecision
+from jean.ports import BY_RESTART, BY_TIMEOUT, ApprovalCoordinator, ApprovalDecision
 
 logger = logging.getLogger("jean.approval")
 
 ACTION_RE = re.compile(r"^jean_appr:(approve|always|thread|deny):(.+)$")
+
+# Slack rejects a section over 3000 chars and a chat.update whose text is over 4000.
+# A rejected card means no buttons at all, so long requests are split, not refused.
+_SECTION_MAX = 2900
+_MAX_SECTIONS = 10
+_NOTIFICATION_MAX = 500
 
 # (channel, thread_ts, text, blocks) -> posted message ts. Kept as a plain
 # callable (not the concrete Slack client) so approval/ stays free of
@@ -60,6 +66,17 @@ class ApprovalGate:
         # correctness depends on it, so it deliberately does not go to Postgres --
         # the decision itself already does.
         self._pending: dict[tuple[str, str], int] = {}
+        # Ids being waited on by THIS worker, so a shutdown can settle them.
+        self._open: set[str] = set()
+        self._stopping = False
+
+    async def shut_down(self) -> None:
+        """Settle every request this worker is waiting on. Once the process is gone
+        nobody is listening, so a button left behind would accept a click and do
+        nothing. Denying it retires the card and lets the turn say what happened."""
+        self._stopping = True
+        for approval_id in list(self._open):
+            await self._coordinator.resolve(approval_id, False, BY_RESTART)
 
     def pending_for(self, channel: str, thread_ts: str) -> bool:
         """Does this thread have an approval outstanding on THIS worker?"""
@@ -97,7 +114,10 @@ class ApprovalGate:
             await self._post_blocks(
                 channel, thread_ts, "Cannot approve: no approver configured.", _no_approver_blocks()
             )
-            return ApprovalDecision(False, "system")
+            return ApprovalDecision(False, BY_TIMEOUT)
+
+        if self._stopping:
+            return ApprovalDecision(False, BY_RESTART)
 
         approval_id = uuid.uuid4().hex
         # Row + approver set must exist BEFORE the blocks (which embed
@@ -117,12 +137,18 @@ class ApprovalGate:
             thread_grant_hours=0 if critical else self._thread_grant_seconds / 3600,
             critical=critical,
         )
-        ts = await self._post_blocks(channel, thread_ts, f"Approval requested: {summary}", blocks)
         key = (channel, thread_ts)
         self._pending[key] = self._pending.get(key, 0) + 1
+        self._open.add(approval_id)
         try:
+            ts = await self._post_blocks(
+                channel, thread_ts, _notification(f"Approval requested: {summary}"), blocks
+            )
+            if self._stopping:  # shutdown began while this was being set up
+                await self._coordinator.resolve(approval_id, False, BY_RESTART)
             decision = await self._coordinator.wait(approval_id, self._timeout_seconds)
         finally:
+            self._open.discard(approval_id)
             if self._pending.get(key, 0) <= 1:
                 self._pending.pop(key, None)
             else:
@@ -168,6 +194,29 @@ class ApprovalGate:
         return "approved" if approved else "denied"
 
 
+def _notification(text: str) -> str:
+    return text if len(text) <= _NOTIFICATION_MAX else text[: _NOTIFICATION_MAX - 1] + "…"
+
+
+def _summary_sections(headline: str, summary: str) -> list[dict]:
+    """The request as one or more section blocks, so an approver reads all of it.
+    Splits on a newline where it can, and closes and reopens a code fence that
+    straddles a split."""
+    pieces: list[str] = []
+    rest = f"{headline}\n{summary}"
+    while len(rest) > _SECTION_MAX and len(pieces) < _MAX_SECTIONS - 1:
+        cut = rest.rfind("\n", 1, _SECTION_MAX)
+        cut = cut if cut > _SECTION_MAX // 2 else _SECTION_MAX
+        piece, rest = rest[:cut], rest[cut:].removeprefix("\n")
+        if piece.count("```") % 2:
+            piece, rest = piece + "\n```", "```\n" + rest
+        pieces.append(piece)
+    if len(rest) > _SECTION_MAX:
+        rest = f"{rest[:_SECTION_MAX]}\n… (+{len(rest) - _SECTION_MAX} more chars)"
+    pieces.append(rest)
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": p}} for p in pieces]
+
+
 def _no_approver_blocks() -> list[dict]:
     return [
         {
@@ -188,7 +237,9 @@ def _no_approver_blocks() -> list[dict]:
 def _resolved_message(summary: str, decision: ApprovalDecision) -> tuple[str, list[dict]]:
     """The decided form of the request: same summary, no actions block. `by` is
     the sentinel "system" on a timeout -- not a Slack id, so never mention it."""
-    if decision.by == "system":
+    if decision.by == BY_RESTART:
+        headline, footer = "Not run", "I restarted before this was decided. Ask me again."
+    elif decision.by == BY_TIMEOUT:
         headline, footer = "Approval expired", "No answer in time -- treated as denied."
     elif decision.approved and decision.scope == "thread":
         headline = "Approved for this thread"
@@ -203,12 +254,8 @@ def _resolved_message(summary: str, decision: ApprovalDecision) -> tuple[str, li
         headline, footer = "Approved", f"Approved by <@{decision.by}>"
     else:
         headline, footer = "Denied", f"Denied by <@{decision.by}>"
-    text = f"{headline}: {summary}"
-    return text, [
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": f"*{headline}*\n{summary}"},
-        },
+    return _notification(f"{headline}: {summary}"), [
+        *_summary_sections(f"*{headline}*", summary),
         {
             "type": "context",
             "elements": [{"type": "mrkdwn", "text": footer}],
@@ -266,10 +313,7 @@ def _build_blocks(
     )
     headline = "*Approval requested (security-critical)*" if critical else "*Approval requested*"
     return [
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": f"{headline}\n{summary}"},
-        },
+        *_summary_sections(headline, summary),
         {"type": "actions", "elements": buttons},
         {
             "type": "context",

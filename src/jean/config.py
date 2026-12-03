@@ -140,6 +140,11 @@ class Settings(BaseSettings):
     # lands. Silence for minutes reads as broken; this makes the wait legible.
     slow_turn_seconds: float = 20.0
 
+    # On SIGTERM, how long running turns get to finish before they are cut off and
+    # their threads told. Keep it about 10s under the orchestrator's kill timeout
+    # (Kubernetes: terminationGracePeriodSeconds, 30 by default).
+    shutdown_grace_seconds: float = 20.0
+
     @field_validator("effort", mode="before")
     @classmethod
     def _valid_effort(cls, value: object) -> str | None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import signal
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,7 @@ from jean.schedule.runner import ScheduleRunner
 from jean.session.manager import SessionManager
 from jean.session.session import JeanSession
 from jean.session.transcript import LocalTranscripts
+from jean.shutdown import drain
 from jean.slack.client import SlackSurface
 from jean.slack.mcp import build_slack_mcp
 
@@ -136,6 +138,11 @@ def build_cleanup_scheduler(store: MaintenanceStore, settings: Settings) -> Clea
 
 
 async def run() -> None:
+    # As a container's PID 1 the process gets no default SIGTERM action: unhandled,
+    # it is ignored until the kill timeout, and every running turn dies with it.
+    stop = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+
     settings = Settings.load()
     settings.home.mkdir(parents=True, exist_ok=True)
     settings.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -345,13 +352,11 @@ async def run() -> None:
     )
     register(app, gw, from_bot=BotFilter(chat.is_bot_user).from_bot)
 
-    tasks = [
-        AsyncSocketModeHandler(app, settings.slack_app_token).start_async(),
-        manager.run_sweeper(),
-    ]
+    socket = AsyncSocketModeHandler(app, settings.slack_app_token)
+    loops = [socket.start_async(), manager.run_sweeper()]
     if settings.cleanup_enabled:
         scheduler = build_cleanup_scheduler(store, settings)
-        tasks.append(scheduler.run())
+        loops.append(scheduler.run())
 
     # Named schedule_runner, not runner: `runner` is already the aiohttp web
     # runner and the finally block below calls runner.cleanup().
@@ -362,10 +367,24 @@ async def run() -> None:
         poll_seconds=settings.schedule_poll_seconds,
         metrics=metrics,
     )
-    tasks.append(schedule_runner.run())
+    loops.append(schedule_runner.run())
 
     try:
-        await asyncio.gather(*tasks)
+        tasks = [asyncio.ensure_future(loop) for loop in loops]
+        stopped = asyncio.ensure_future(stop.wait())
+        done, _ = await asyncio.wait([*tasks, stopped], return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()  # a loop that died takes the process down, as it should
+        await drain(
+            stop_intake=socket.close_async,
+            schedules=schedule_runner,
+            gate=gate,
+            manager=manager,
+            notify=chat.reply,
+            grace_seconds=settings.shutdown_grace_seconds,
+        )
+        for task in tasks:
+            task.cancel()
     finally:
         # The MCP servers are jean's children now, so jean is what reaps them --
         # nothing else will, and a stray npx child would outlive the pod's grace

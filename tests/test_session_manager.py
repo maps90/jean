@@ -263,3 +263,23 @@ async def test_sweep_never_closes_a_session_whose_turn_is_in_flight(tmp_path: Pa
 
     assert session._client is None
     assert manager._cache.get(key) is None
+
+
+async def test_a_failing_sweep_does_not_end_the_sweeper():
+    """run_sweeper is one of the process's main loops: if it raises, jean exits."""
+    attempts = 0
+
+    class DownLock:
+        def __call__(self, channel, thread_ts):
+            nonlocal attempts
+            attempts += 1
+            raise ConnectionError("database is down")
+
+    manager = SessionManager(session_factory=_factory([]), lock=DownLock(), idle_seconds=0)
+    manager._last_touch[("C1", "111.0")] = 0
+    sweeper = asyncio.create_task(manager.run_sweeper(interval=0.001))
+    await asyncio.sleep(0.05)
+
+    assert attempts > 1
+    assert not sweeper.done()
+    sweeper.cancel()

@@ -76,6 +76,8 @@ Slack (Socket Mode)  ── load-balances events across all connected workers �
 | `session/session.py` | One resumable claude-agent turn loop per thread; hydrates/archives its transcript around each turn, dropping a cached client when `turn_seq` or the permission mode moved without it |
 | `session/transcript.py` | Locate/read/write the claude CLI's on-disk transcript for a session id |
 | `session/manager.py` | Per-worker session cache + `ThreadLock` serialization + idle sweep |
+| `shutdown.py` | On SIGTERM: stop intake, settle approvals, let turns finish, tell the threads that were cut off |
+| `slack/message_text.py` | What a person sees in a Slack message (text, blocks, attachments) as plain text |
 | `gateway/engagement.py` | Pure engagement decision (mention / disengage / DM / reply) |
 | `gateway/dispatch.py` | Inbound message → author + attachment envelope → session turn |
 | `gateway/app.py` | Gateway domain methods + the Slack event/action/command wiring |

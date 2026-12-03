@@ -140,6 +140,20 @@ class Settings(BaseSettings):
     # lands. Silence for minutes reads as broken; this makes the wait legible.
     slow_turn_seconds: float = 20.0
 
+    # Run the agent where jean's credentials are out of reach (jean/sandbox). On by
+    # default; on Linux, jean refuses to start if the kernel cannot enforce it.
+    sandbox: bool = True
+    # Extra environment variables the agent may see: JEAN_AGENT_ENV="FOO,BAR". It gets
+    # only a small built-in list otherwise. Anything named here can be read and sent
+    # anywhere by the agent, so never a credential.
+    agent_env: Annotated[tuple[str, ...], NoDecode] = ()
+
+    @field_validator("agent_env", mode="before")
+    @classmethod
+    def _parse_agent_env(cls, value: object) -> tuple[str, ...]:
+        parts = value.split(",") if isinstance(value, str) else list(value or ())  # type: ignore[call-overload]
+        return tuple(name for p in parts if (name := str(p).strip()))
+
     # On SIGTERM, how long running turns get to finish before they are cut off and
     # their threads told. Keep it about 10s under the orchestrator's kill timeout
     # (Kubernetes: terminationGracePeriodSeconds, 30 by default).

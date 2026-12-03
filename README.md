@@ -56,6 +56,8 @@ Copy `.env.example` to `.env` and fill in:
 | `JEAN_HOME` | no | defaults to `~/.jean` |
 | `JEAN_APPROVERS` | no | comma-separated Slack user ids (`U11111,U22222`) used **only** when `IDENTITY.md` names nobody who can approve a given action. A safety net for a soul that fails to parse -- see "Who gets asked" below |
 | `JEAN_IDLE_MINUTES`, `JEAN_APPROVAL_TTL`, `JEAN_PERMISSION_MODE`, `JEAN_HEALTH_PORT`, `JEAN_MODEL`, `JEAN_SOUL_PARSE_MODEL` | no | see `.env.example` for defaults |
+| `JEAN_SANDBOX` | no | run the agent where jean's credentials are out of reach (default: `true`). See "What the agent can reach" below |
+| `JEAN_AGENT_ENV` | no | comma-separated names of extra environment variables the agent may see. **Never a credential**: the agent can read it and send it anywhere |
 | `JEAN_SHUTDOWN_GRACE_SECONDS` | no | on SIGTERM, how long running turns get to finish (default: `20`). Open approvals are withdrawn and anything cut off is told so in its thread. Keep it about 10s under the orchestrator's kill timeout; raise both to let long turns finish. |
 | `JEAN_CLEANUP_ENABLED` | no | Postgres retention cleanup (default: `true`). One worker per cycle prunes, via an advisory lock. |
 | `JEAN_SESSION_RETENTION_DAYS` | no | delete sessions idle longer than this (default: `3`). The session's transcript cascades away with the row — **and so do `engaged_with` and `permission_mode`**, so a thread that has been quiet this long needs a fresh `@jean` mention to re-engage. |
@@ -102,6 +104,34 @@ topic, plus an auto-maintained "KB Index") in that Drive folder, reached through
 MCP gateway that serves `gdrive__*`/`gdocs__*` tools. `kb_write` runs without
 approval because it can only create or replace Docs in that one folder; the folder
 comes from config, never from the model.
+
+### What the agent can reach
+
+jean holds the Slack, database and MCP credentials. The agent reads untrusted text
+(logs, web pages, tickets) and runs commands, so it must not hold them too: no list of
+blocked commands can stop `python3 -c` from printing an environment variable.
+
+With `JEAN_SANDBOX=true` the whole claude CLI (shell, `Read`, `Grep`, hooks) runs under
+[Landlock](https://docs.kernel.org/userspace-api/landlock.html):
+
+- It gets an allowlisted environment. The Claude subscription token reaches the CLI
+  through a one-time pipe, not a variable.
+- It cannot read anything mounted under `/etc`, `/var` or `/run`, or look into any
+  process outside the sandbox (`/proc/<pid>/environ`).
+- It can write only to its workspace, its own home, the CLI's config directory and `/tmp`.
+- `http` MCP servers are called by jean, so their tokens stay in jean. `upload` only
+  takes files from the agent's own directories.
+
+It needs a Linux kernel with Landlock (5.13+, enabled on the common distributions) and no
+extra container privileges. jean refuses to start on Linux without it. On macOS it is
+off, with a warning.
+
+**What it does not cover.** An `ANTHROPIC_API_KEY` is still visible to the agent, because
+the CLI only takes it from the environment; use `CLAUDE_CODE_OAUTH_TOKEN`, or a key with a
+spend limit. The Claude token is in the CLI's memory, which the agent's shell can read if
+the host sets `kernel.yama.ptrace_scope` to 0 (jean warns; 1 is the usual default).
+Network access is not restricted, so in a cloud VM block the instance
+metadata address (`169.254.169.254`) from the pod.
 
 ### Approvals: per call, per thread, and critical
 

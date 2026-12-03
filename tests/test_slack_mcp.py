@@ -316,3 +316,23 @@ async def test_read_tools_never_ask_for_approval():
     await by_name["read_channel"].handler({"channel": "C1"})
     await by_name["read_thread"].handler({"channel": "C1", "thread_ts": "1.0"})
     assert gate_calls == []
+
+
+async def test_upload_only_takes_the_agents_own_files(tmp_path):
+    """jean opens the file, so this would otherwise post jean's credentials."""
+    chat = FakeChat()
+    mine = tmp_path / "workspace"
+    mine.mkdir()
+    (mine / "chart.png").write_bytes(b"png")
+    (tmp_path / "secret").write_text("hunter2")
+    _s, _n, tools = build_slack_mcp(
+        chat, _make_gate(True), channel="C1", thread_ts="1.0", upload_dirs=[mine]
+    )
+    upload = next(t for t in tools if t.name == "upload")
+
+    refused = await upload.handler({"filename": "x", "path": str(tmp_path / "secret")})
+    assert refused["is_error"] is True
+    assert chat.uploads == []
+
+    await upload.handler({"filename": "chart.png", "path": "chart.png"})  # relative to its cwd
+    assert chat.uploads[0]["path"] == b"png"

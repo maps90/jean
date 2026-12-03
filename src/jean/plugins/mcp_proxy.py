@@ -1,16 +1,25 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from collections.abc import Awaitable, Sequence
+from typing import Any, Protocol
 
 from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server, tool
-
-from jean.plugins.mcp_client import McpClient
 
 logger = logging.getLogger(__name__)
 
 
-def build_proxy_tools(client: McpClient) -> list[SdkMcpTool]:
+class Upstream(Protocol):
+    """An MCP server jean holds the connection to: McpClient or HttpMcpClient."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def tools(self) -> list[dict[str, Any]]: ...
+    def call(self, tool: str, arguments: dict[str, Any]) -> Awaitable[dict[str, Any]]: ...
+
+
+def build_proxy_tools(client: Upstream) -> list[SdkMcpTool]:
     """Re-expose one upstream server's tools as in-process SDK tools.
 
     The upstream's own name, description and JSON schema are forwarded verbatim,
@@ -31,7 +40,7 @@ def build_proxy_tools(client: McpClient) -> list[SdkMcpTool]:
     return tools
 
 
-def build_proxy_servers(clients: list[McpClient]) -> dict[str, Any]:
+def build_proxy_servers(clients: Sequence[Upstream]) -> dict[str, Any]:
     """One in-process SDK MCP server per upstream, keyed by the server key.
 
     The key is what names the tool the agent calls (`mcp__<key>__<tool>`), so it
@@ -44,7 +53,7 @@ def build_proxy_servers(clients: list[McpClient]) -> dict[str, Any]:
     for client in clients:
         tools = build_proxy_tools(client)
         servers[client.name] = create_sdk_mcp_server(client.name, tools=tools)
-        logger.info("mcp %s: proxying %d tool(s) in-process", client.name, len(tools))
+        logger.debug("mcp %s: proxying %d tool(s) in-process", client.name, len(tools))
     return servers
 
 

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server, tool
@@ -8,6 +11,7 @@ from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server, tool
 from jean.approval.gate import ApprovalGate
 from jean.approval.policy import deny_reason
 from jean.ports import ChatReadError, ChatSurface
+from jean.sandbox.files import read_within
 from jean.slack.render import render_messages
 from jean.slack.timewindow import TimeWindowError, parse_bound
 
@@ -91,6 +95,7 @@ def build_slack_mcp(
     channel: str,
     thread_ts: str,
     download_dir: str = "slack-files",
+    upload_dirs: Sequence[Path] = (),
 ) -> tuple[Any, list[str], list[SdkMcpTool]]:
     """Build the in-process `jean_slack` MCP server for ONE Slack thread.
 
@@ -123,10 +128,19 @@ def build_slack_mcp(
         return {"content": [{"type": "text", "text": "edited"}]}
 
     async def _upload(args: dict[str, Any]) -> dict[str, Any]:
+        data: bytes | None = None
+        if args.get("path"):
+            # jean opens this file, not the sandboxed agent, so without a check `upload`
+            # would post jean's own credentials. Relative paths are the agent's cwd.
+            path = Path(*upload_dirs[:1], str(args["path"]))
+            try:
+                data = await asyncio.to_thread(read_within, path, upload_dirs)
+            except OSError as exc:
+                return _error(f"cannot upload {args['path']}: {exc}")
         await chat.upload(
             channel,
             thread_ts,
-            path=args.get("path"),
+            path=data,
             content=args.get("content"),
             filename=args["filename"],
             title=args.get("title"),

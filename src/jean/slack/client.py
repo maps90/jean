@@ -9,6 +9,7 @@ from typing import Any
 from slack_sdk.errors import SlackApiError
 
 from jean.ports import ChatReadError, FileRef, Message
+from jean.sandbox.files import OutsideError, write_within
 from jean.slack.message_text import message_text
 from jean.slack.mrkdwn import chunk_markdown, chunk_text, md_to_mrkdwn
 
@@ -162,7 +163,7 @@ class SlackSurface:
         channel: str,
         thread_ts: str,
         *,
-        path: str | None = None,
+        path: str | bytes | None = None,
         content: str | None = None,
         filename: str,
         title: str | None = None,
@@ -288,8 +289,11 @@ class SlackSurface:
         if safe in ("", ".", ".."):
             safe = ref.id
         target = Path(dest_dir) / ref.id / safe
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        try:
+            # The agent owns what is under the parent, so it could have left a symlink.
+            write_within(target, data, [Path(dest_dir).parent])
+        except OutsideError as exc:
+            raise ChatReadError("unsafe_path", str(exc)) from exc
         return str(target), ref
 
     async def is_bot_user(self, user_id: str) -> bool:

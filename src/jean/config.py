@@ -154,6 +154,11 @@ class Settings(BaseSettings):
         parts = value.split(",") if isinstance(value, str) else list(value or ())  # type: ignore[call-overload]
         return tuple(name for p in parts if (name := str(p).strip()))
 
+    # On SIGTERM, how long running turns get to finish before they are cut off and
+    # their threads told. Keep it about 10s under the orchestrator's kill timeout
+    # (Kubernetes: terminationGracePeriodSeconds, 30 by default).
+    shutdown_grace_seconds: float = 20.0
+
     @field_validator("effort", mode="before")
     @classmethod
     def _valid_effort(cls, value: object) -> str | None:

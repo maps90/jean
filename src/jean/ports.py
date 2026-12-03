@@ -24,6 +24,16 @@ class ApprovalDecision:
     scope: str = "once"  # "once" | "always"; meaningful only when approved
 
 
+# `ApprovalDecision.by` when no human decided. Never a Slack id, so never mentioned.
+BY_TIMEOUT = "system"
+BY_RESTART = "restart"
+
+
+class AnsweredTurnError(RuntimeError):
+    """A turn failed AFTER its answer reached the thread (saving it broke, say).
+    Still a failure to log, but not one to tell the human about."""
+
+
 @dataclass
 class PruneResult:
     approvals_deleted: int

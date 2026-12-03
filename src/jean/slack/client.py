@@ -10,6 +10,7 @@ from slack_sdk.errors import SlackApiError
 
 from jean.ports import ChatReadError, FileRef, Message
 from jean.sandbox.files import OutsideError, write_within
+from jean.slack.message_text import message_text
 from jean.slack.mrkdwn import chunk_markdown, chunk_text, md_to_mrkdwn
 
 # A Slack conversation id, which is passed through untouched. Slack itself decides
@@ -78,7 +79,7 @@ def _to_message(raw: dict[str, Any]) -> Message:
     return Message(
         ts=str(raw.get("ts") or ""),
         user=str(raw.get("user") or raw.get("bot_id") or ""),
-        text=str(raw.get("text") or ""),
+        text=message_text(raw),
         thread_ts=raw.get("thread_ts"),
         reply_count=int(raw.get("reply_count") or 0),
         files=tuple(_file_ref(f) for f in raw.get("files") or [] if f.get("id")),

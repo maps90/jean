@@ -58,6 +58,7 @@ Copy `.env.example` to `.env` and fill in:
 | `JEAN_IDLE_MINUTES`, `JEAN_APPROVAL_TTL`, `JEAN_PERMISSION_MODE`, `JEAN_HEALTH_PORT`, `JEAN_MODEL`, `JEAN_SOUL_PARSE_MODEL` | no | see `.env.example` for defaults |
 | `JEAN_SANDBOX` | no | run the agent where jean's credentials are out of reach (default: `true`). See "What the agent can reach" below |
 | `JEAN_AGENT_ENV` | no | comma-separated names of extra environment variables the agent may see. **Never a credential**: the agent can read it and send it anywhere |
+| `JEAN_SHUTDOWN_GRACE_SECONDS` | no | on SIGTERM, how long running turns get to finish (default: `20`). Open approvals are withdrawn and anything cut off is told so in its thread. Keep it about 10s under the orchestrator's kill timeout; raise both to let long turns finish. |
 | `JEAN_CLEANUP_ENABLED` | no | Postgres retention cleanup (default: `true`). One worker per cycle prunes, via an advisory lock. |
 | `JEAN_SESSION_RETENTION_DAYS` | no | delete sessions idle longer than this (default: `3`). The session's transcript cascades away with the row — **and so do `engaged_with` and `permission_mode`**, so a thread that has been quiet this long needs a fresh `@jean` mention to re-engage. |
 | `JEAN_APPROVAL_RETENTION_DAYS` | no | delete resolved approvals older than this (default: `30`) — the audit trail outlives the memory. Pending approvals are never pruned. |

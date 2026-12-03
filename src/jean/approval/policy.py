@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from jean.ports import ApprovalDecision
+from jean.ports import BY_RESTART, BY_TIMEOUT, ApprovalDecision
 
 # Slack rejects a section block whose text exceeds 3000 chars, so an approval
 # carrying a whole file body or a base64 blob would fail to post -- and a tool
@@ -69,7 +69,13 @@ def deny_reason(decision: ApprovalDecision) -> str:
     reporting that as a human denial would have the agent tell the thread it
     was denied by someone who never saw it.
     """
-    if decision.by == "system":
+    if decision.by == BY_RESTART:
+        return (
+            "Not run: this process is restarting, so the request was withdrawn before "
+            "anyone decided. Nobody denied it. End the turn now: say in one or two "
+            "lines what is done, what is not, and that they should ask again."
+        )
+    if decision.by == BY_TIMEOUT:
         return (
             "No approver responded, so this timed out and was not run. "
             "Say so in the thread instead of retrying."

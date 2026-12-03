@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import pytest
+
 from jean.db.memory import MemoryStore
-from jean.gateway.app import Gateway, ephemeral_for
+from jean.gateway.app import FAILED_TURN_NOTICE, Gateway, ephemeral_for
 from jean.persona.model import Identity, Manager, SoulData
+from jean.ports import AnsweredTurnError
 
 
 class FakeManager:
@@ -248,3 +251,34 @@ async def test_help_command_uses_the_persona_name():
     result = await gw.on_command("/help", "C1", "111.0", "U11111", "")
 
     assert result.startswith("Anya commands:")
+
+
+async def test_a_mention_inside_a_dm_is_handled():
+    """Slack sends no app_mention in a DM, so on_message is the only delivery."""
+    gw, _store, manager, _gate = _gateway()
+
+    await gw.on_message("D1", "111.0", "<@UBOT> hi", "U11111", True)
+
+    assert len(manager.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "told"), [(RuntimeError("token xoxb-1"), True), (AnsweredTurnError("save"), False)]
+)
+async def test_a_failed_turn_says_so_unless_it_already_answered(error, told):
+    replies: list[str] = []
+
+    class Chat:
+        async def reply(self, channel, thread_ts, text):
+            replies.append(text)
+
+    class Failing:
+        async def handle(self, channel, thread_ts, text):
+            raise error
+
+    gw, *_ = _gateway(manager=Failing())
+    gw._chat = Chat()
+    with pytest.raises(type(error)):
+        await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> hi", author_id="U11111")
+
+    assert replies == ([FAILED_TURN_NOTICE] if told else [])

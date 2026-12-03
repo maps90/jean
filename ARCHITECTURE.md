@@ -79,7 +79,10 @@ Slack (Socket Mode)  ── load-balances events across all connected workers �
 | `sandbox/launch.py` | `jean-cli`, started in place of the claude CLI: clean environment, Landlock, then exec |
 | `sandbox/policy.py` | What the agent may read, write and see, from `Settings` |
 | `sandbox/files.py` | Symlink-safe reads and writes by jean on paths the agent controls |
+| `usage.py` | The `claude_usage` tool: subscription limits, read by jean so the agent needs no token |
 | `plugins/mcp_http.py` | Remote MCP servers called by jean, so their tokens never reach the CLI |
+| `shutdown.py` | On SIGTERM: stop intake, settle approvals, let turns finish, tell the threads that were cut off |
+| `slack/message_text.py` | What a person sees in a Slack message (text, blocks, attachments) as plain text |
 | `gateway/engagement.py` | Pure engagement decision (mention / disengage / DM / reply) |
 | `gateway/dispatch.py` | Inbound message → author + attachment envelope → session turn |
 | `gateway/app.py` | Gateway domain methods + the Slack event/action/command wiring |

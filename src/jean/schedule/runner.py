@@ -43,6 +43,11 @@ class ScheduleRunner:
         self._poll_seconds = poll_seconds
         self._clock = clock
         self._metrics = metrics or NullMetrics()
+        self._stopping = False
+
+    def stop(self) -> None:
+        """Fire nothing more. A run already in progress is left to finish."""
+        self._stopping = True
 
     def _advance(self, schedule: Schedule) -> float:
         return next_after(schedule.cron, schedule.timezone, schedule.next_run_at)
@@ -54,12 +59,14 @@ class ScheduleRunner:
         fired = 0
         for schedule in claimed:
             late = now - schedule.next_run_at
-            if late > self._grace_seconds:
+            if late > self._grace_seconds or self._stopping:
                 logger.warning(
-                    "schedule %s missed by %.0fs (grace %.0fs) -- skipping to next occurrence",
+                    "schedule %s missed by %.0fs (grace %.0fs, shutting down: %s) -- "
+                    "skipping to next occurrence",
                     schedule.id,
                     late,
                     self._grace_seconds,
+                    self._stopping,
                 )
                 await self._store.record_run(schedule.id, last_run_at=now, last_status="missed")
                 self._metrics.schedule_run(status="missed")
@@ -83,8 +90,10 @@ class ScheduleRunner:
 
     async def run(self) -> None:
         """Background loop: poll, fire what is due, never die."""
-        while True:
+        while not self._stopping:
             await asyncio.sleep(self._poll_seconds)
+            if self._stopping:
+                return
             try:
                 await self.run_once()
             except Exception:

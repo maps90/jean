@@ -11,6 +11,7 @@ from claude_agent_sdk import AssistantMessage as RealAssistantMessage
 from claude_agent_sdk import ProcessError
 
 from jean.db.memory import MemoryStore
+from jean.ports import AnsweredTurnError
 from jean.session.session import ASSISTANT_MESSAGE_CLASS_NAME, JeanSession
 from jean.session.transcript import LocalTranscripts
 
@@ -751,7 +752,7 @@ async def test_turn_that_fails_after_the_cli_wrote_keeps_the_local_transcript(tm
     # store write fails -- the turn raises before _archive is ever reached.
     store.fail_bump = True
     content["data"] = b'{"turn":1}\n{"turn":2}\n'
-    with pytest.raises(RuntimeError):
+    with pytest.raises(AnsweredTurnError):
         await session.run_turn("again")
 
     assert await store.load("C1", "111.0", "sdk-session-abc") == b'{"turn":1}\n'  # store is behind

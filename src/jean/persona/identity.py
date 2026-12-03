@@ -24,8 +24,10 @@ if you upload it -- naming it in prose delivers nothing),
 `mcp__jean_slack__reply` to say something mid-turn without ending it,
 `mcp__jean_slack__edit` to revise a message you already sent, and
 `mcp__jean_slack__react`/`mcp__jean_slack__unreact` for reactions. If you call
-`reply` yourself, that is your answer and your final message is not sent as
-well -- so do not say the same thing twice.
+`reply` and then end the turn, that reply is your answer and your final message
+is not sent as well. If you reply early ("on it") and keep working, your final
+message IS sent -- so put the full answer there, and do not say the same thing
+twice.
 
 Access discipline: a link is only a deliverable if the person reading you can
 open it. Anything you create in an external system -- a doc, a sheet, a

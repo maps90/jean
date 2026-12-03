@@ -47,9 +47,10 @@ RATE_LIMIT_EVENT_CLASS_NAME = "RateLimitEvent"
 # operator looking for capacity they already have.
 RATE_LIMIT_STATUSES = frozenset({429, 529})
 
-# The `jean_slack` tools by which the agent CHOOSES to say its answer. A turn that
-# called one of them has already spoken, so `_deliver` stays out of the way and the
-# final message is not sent as well.
+# The `jean_slack` tools by which the agent CHOOSES to say its answer. A turn whose
+# last real step was one of them has already spoken, so `_deliver` stays out of the
+# way and the final message is not sent as well. Work done AFTER speaking means what
+# was said was an ack or a plan, not the answer -- see `_spoke_after`.
 #
 # react/unreact are deliberately absent: an emoji acknowledges, it never answers.
 #
@@ -65,6 +66,17 @@ SPEAKING_TOOLS = frozenset(
         "mcp__jean_slack__reply",
         "mcp__jean_slack__edit",
         "mcp__jean_slack__upload",
+    }
+)
+
+# Calls that tidy up after an answer rather than work towards one, so they do not
+# reopen a turn that has spoken: reply, then react or save a KB page, then "Done."
+# must not post the "Done." as well.
+HOUSEKEEPING_TOOLS = frozenset(
+    {
+        "mcp__jean_slack__react",
+        "mcp__jean_slack__unreact",
+        "mcp__jean_kb__kb_write",
     }
 )
 
@@ -141,6 +153,19 @@ def _tool_calls(msg: object) -> list[tuple[str, dict]]:
 
 def _called_a_speaking_tool(msg: object) -> bool:
     return any(getattr(b, "name", None) in SPEAKING_TOOLS for b in _blocks_of(msg))
+
+
+def _spoke_after(spoke: bool, msg: object) -> bool:
+    """Whether the agent's answer is already in the thread once `msg` has run.
+
+    Not a latch. An agent that replies "on it", investigates, and ends on its findings
+    has not answered with the "on it": latching there dropped the findings, and the
+    agent went on to refer to a message nobody could see.
+    """
+    if _called_a_speaking_tool(msg):
+        return True
+    worked = any(name not in HOUSEKEEPING_TOOLS for name, _ in _tool_calls(msg))
+    return spoke and not worked
 
 
 def _text_of(msg: object) -> str | None:
@@ -685,7 +710,8 @@ class JeanSession:
                 else 0
             )
             assistant_msgs = 0
-            spoke = False  # did this turn call a tool the human can read?
+            spoke = False  # is the answer already in the thread? (see _spoke_after)
+            said_anything = False  # did this turn post anything at all, even an ack?
             final_text: str | None = None
             if self._kb_hint is not None and trigger == "human":
                 with contextlib.suppress(Exception):
@@ -713,8 +739,10 @@ class JeanSession:
                     self._tools += sum(
                         1 for b in _blocks_of(msg) if getattr(b, "name", None) is not None
                     )
-                    spoke = spoke or _called_a_speaking_tool(msg)
+                    spoke = _spoke_after(spoke, msg)
                     self._spoke = spoke
+                    if _called_a_speaking_tool(msg):
+                        said_anything = True
                     await self._show_progress(msg)
                     text = _text_of(msg)
                     if text:
@@ -723,6 +751,10 @@ class JeanSession:
                         # dump its working thread on the user. The last message is the
                         # answer.
                         final_text = text
+                    if spoke:
+                        # Text up to here belongs to what was just said; only text
+                        # written after later work can be a separate answer.
+                        final_text = None
                 elif type(msg).__name__ == RESULT_MESSAGE_CLASS_NAME:
                     # What the turn cost, and how it failed if it did. Read here
                     # rather than after the loop because the SDK hands it to us
@@ -759,8 +791,10 @@ class JeanSession:
             # either: `spoke` would be False on every turn and this would append the
             # notice to every real reply. Staying quiet is the safe read of "I could not
             # tell"; `_settle`'s count_reliable warning already reports the same fault.
-            if spoke:
-                outcome = "ok"  # the agent said it itself, through a jean_slack tool
+            if spoke or (said_anything and final_text is None):
+                # The agent said it itself, through a jean_slack tool -- or said
+                # something and then added nothing, which is not an empty turn.
+                outcome = "ok"
             elif assistant_msgs:
                 outcome = await self._deliver(final_text)
             else:

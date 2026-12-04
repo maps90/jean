@@ -7,6 +7,7 @@ from jean.rehearsal import HARMLESS_TOOLS
 from jean.release_check import (
     OWN_TOOLS,
     READS,
+    Report,
     allowed_tools,
     credentials,
     leaks,
@@ -59,3 +60,8 @@ def test_list_shows_every_read(capsys, monkeypatch):
     out = capsys.readouterr().out
     assert all(tool in out for tool, _ in READS.values())
     assert all(tool in out for tool in OWN_TOOLS)
+
+
+def test_nothing_it_prints_contains_a_credential(capsys):
+    Report({"A_TOKEN": "0123456789abcdef"}).check("x", False, "boom: 0123456789abcdef")
+    assert capsys.readouterr().out == "FAIL  x: boom: <A_TOKEN>\n"

@@ -446,3 +446,14 @@ async def test_a_long_request_is_split_so_slack_accepts_the_card():
         assert all(any(line in s for s in sections) for line in lines)  # nothing hidden
         assert len(text) <= 500
     assert _action_ids(posted[0])
+
+
+async def test_what_was_refused_is_collected_once():
+    gate = _make_gate(MemoryStore(), [], manager="U11111", timeout_seconds=0.01)
+    await gate.request("C1", "111.0", "Run a shell command\n```git clone x```")
+
+    assert gate.take_refused("C1", "222.0") == []
+    assert gate.take_refused("C1", "111.0") == [
+        "Not run: Run a shell command git clone x (nobody answered in time)"
+    ]
+    assert gate.take_refused("C1", "111.0") == []

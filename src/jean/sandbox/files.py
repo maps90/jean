@@ -47,7 +47,7 @@ def write_within(path: Path, data: bytes, roots: Iterable[Path]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     real = _resolve(path, roots)
     # No O_TRUNC: nothing may be destroyed until the open file is known to be ours.
-    fd = os.open(real, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    fd = os.open(real, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, "wb") as f:
         _verify_open(fd, real)
         f.truncate(0)

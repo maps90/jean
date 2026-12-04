@@ -48,7 +48,11 @@ class FakeChat:
         return "1.0"
 
 
-async def _turn(tmp_path: Path, stream: list, *, trigger: str = "human") -> list[str]:
+async def _turn(
+    tmp_path: Path, stream: list, *, trigger: str = "human", refused: tuple[str, ...] = ()
+) -> list[str]:
+    pending = [[], list(refused)]  # nothing before the turn, these during it
+
     class Client:
         def __init__(self, *, options):
             pass
@@ -81,6 +85,7 @@ async def _turn(tmp_path: Path, stream: list, *, trigger: str = "human") -> list
         settle_interval=0.001,
         settle_quiet=0.001,
         slow_turn_seconds=0.0,
+        take_refused=lambda: pending.pop(0) if pending else [],
     ).run_turn("go", trigger=trigger)
     return chat.posts
 
@@ -145,3 +150,12 @@ async def test_only_a_schedule_may_stay_silent(tmp_path):
     stream = [AssistantMessage([ToolUseBlock("StructuredOutput")]), ResultMessage(_form("silent"))]
     assert await _turn(tmp_path, stream, trigger="schedule") == []
     assert await _turn(tmp_path, stream) == [MUTE_TURN_NOTICE]
+
+
+async def test_the_thread_is_told_what_was_not_approved(tmp_path):
+    """The agent may finish another way. Without this line it looks as if the action on the
+    expired card ran anyway."""
+    stream = [ResultMessage(_form("done", message="PR opened."))]
+    stream.insert(0, AssistantMessage([ToolUseBlock("StructuredOutput")]))
+    [posted] = await _turn(tmp_path, stream, refused=("Not run: clone (nobody answered in time)",))
+    assert posted == "PR opened.\n\n_Not run: clone (nobody answered in time)_"

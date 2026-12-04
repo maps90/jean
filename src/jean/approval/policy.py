@@ -77,7 +77,10 @@ def deny_reason(decision: ApprovalDecision) -> str:
         )
     if decision.by == BY_TIMEOUT:
         return (
-            "No approver responded, so this timed out and was not run. "
-            "Say so in the thread instead of retrying."
+            "No approver responded, so this timed out and was not run. Do not ask for it "
+            "again. If another way needs no approval, you may use it; say that you did."
         )
-    return f"Denied by <@{decision.by}>. Do not retry this; ask in the thread instead."
+    return (
+        f"Denied by <@{decision.by}>. Do not retry this, and do not reach the same "
+        "result another way; ask in the thread instead."
+    )

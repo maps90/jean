@@ -147,6 +147,14 @@ metadata address (`169.254.169.254`) from the pod.
 
 ### Approvals: per call, per thread, and critical
 
+**Tools ask unless they are known to be fine.** A tool whose own name says it reads (`list_`,
+`get_`, `search`, `_log` ...) runs. So do a few writes that only make something for a person to
+look at: comments, opening a pull request, a new chart. Everything else asks, including any tool
+added later. `approval/risk.py` holds the lists.
+
+`curl` and `wget` always ask, because even a GET can carry data out in its address. That and
+`WebFetch` ask every time: "Approve for this thread" does not cover them.
+
 A RISKY tool call asks an approver. The card offers **Approve**, **Approve for this
 thread (Nh)** and **Deny**. A thread approval lets every later RISKY call in that
 thread run without asking for `JEAN_THREAD_GRANT_HOURS` (default 8; `0` disables
@@ -295,9 +303,7 @@ that toolchain leaves the skills loadable but unable to produce a file.
 - Only the partner can step jean back, by mentioning someone else
   (`@budi can you take this?`); that hands the thread off and jean stays
   quiet until she's mentioned again. That, or the thread goes idle.
-- `/mode <mode>` -- set this thread's permission mode (`default`,
-  `acceptEdits`, `plan`, `bypassPermissions`, `dontAsk`, `auto`).
-- `/help` -- list available commands.
+- `/help` -- how to talk to it.
 - Before jean does anything that mutates something outside the conversation,
   it posts a Block Kit approval request and waits for an authorized approver
   to click Approve/Deny (or for the request to time out and auto-deny).

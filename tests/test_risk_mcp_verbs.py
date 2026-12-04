@@ -75,9 +75,9 @@ def test_get_resource_actions_is_a_read_despite_the_word_action():
     assert _risk("mcp__plugin_argocd_argocd__get_resource_actions") is Risk.SAFE
 
 
-def test_unsuspend_is_not_suspend():
+def test_unsuspend_changes_something_too():
     """Same negation trap the cordon rule already documents."""
-    assert _risk("mcp__plugin_x_y__unsuspend_resource") is Risk.SAFE
+    assert _risk("mcp__plugin_x_y__unsuspend_resource") is Risk.RISKY
 
 
 # --- the existing verbs are untouched --------------------------------------
@@ -103,3 +103,50 @@ def test_a_tool_that_returns_the_kubeconfig_is_refused_not_asked_about():
     assert "configuration_contexts_list" in deny_message(name)
     allowed = "mcp__plugin_kubectl_kubernetes__configuration_contexts_list"
     assert classify_risk(allowed, {}) is Risk.SAFE
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "grafana__alerting_rules_write",
+        "grafana__install_plugin",
+        "superset__manage_dashboard_owners",
+        "gateway__jira__edit_issue",
+        "gateway__slack__reply",
+        "gateway__github__pull_request_review_write",
+        "gateway__portico__publish_html",
+        "gateway__portico__disconnect",
+        "new_server__frobnicate",
+        "new_server__get_or_create_thing",
+    ],
+)
+def test_a_tool_asks_unless_it_is_known_to_be_fine(tool: str):
+    assert classify_risk(f"mcp__{tool}", {}) is Risk.RISKY
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "argocd__get_application_workload_logs",
+        "kubernetes__pods_log",
+        "kubernetes__resources_list",
+        "clickhouse__run_query",
+        "grafana__alerting_rules_read",
+        "superset__health_check",
+        "atlassian__getJiraIssue",
+        "gateway__gcal__find_free_busy",
+        "gateway__jira__add_comment",
+        "gateway__github__create_pull_request",
+        "superset__generate_chart",
+        "jean_usage__claude_usage",
+    ],
+)
+def test_reads_and_a_few_visible_writes_run(tool: str):
+    assert classify_risk(f"mcp__{tool}", {}) is Risk.SAFE
+
+
+def test_a_tool_that_reaches_any_endpoint_is_judged_by_its_method():
+    tool = "mcp__grafana__grafana_api_request"
+    assert classify_risk(tool, {"method": "GET"}) is Risk.SAFE
+    assert classify_risk(tool, {"method": "POST"}) is Risk.RISKY
+    assert classify_risk(tool, {}) is Risk.RISKY

@@ -217,40 +217,12 @@ def test_ephemeral_only_for_clicks_that_did_nothing():
     assert ephemeral_for("denied") is None
 
 
-async def test_mode_command_persists_permission_mode():
-    gw, store, _manager, _gate = _gateway()
-
-    result = await gw.on_command("/mode", "C1", "111.0", "U11111", "plan")
-
-    assert "plan" in result
-    row = await store.get_session("C1", "111.0")
-    assert row.permission_mode == "plan"
-
-
-async def test_mode_command_rejects_unknown_mode():
-    gw, store, _manager, _gate = _gateway()
-
-    result = await gw.on_command("/mode", "C1", "111.0", "U11111", "not-a-real-mode")
-
-    assert "unknown" in result.lower()
-    row = await store.get_session("C1", "111.0")
-    assert row is None
-
-
-async def test_help_command_returns_help_text():
-    gw, _store, _manager, _gate = _gateway()
-
-    result = await gw.on_command("/help", "C1", "111.0", "U11111", "")
-
-    assert "/mode" in result
-
-
 async def test_help_command_uses_the_persona_name():
-    gw, _store, _manager, _gate = _gateway(soul=_soul(identity=Identity(name="Anya")))
+    gw, _store, _manager, _gate = _gateway(soul=_soul(identity=Identity(name="Ada")))
 
-    result = await gw.on_command("/help", "C1", "111.0", "U11111", "")
+    result = await gw.on_command("/help")
 
-    assert result.startswith("Anya commands:")
+    assert result.startswith("Mention Ada")
 
 
 async def test_a_mention_inside_a_dm_is_handled():

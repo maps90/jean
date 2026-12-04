@@ -172,10 +172,13 @@ def build_agent_options(
         output_format=ANSWER_FORMAT,
         # It draws a picker in a terminal. In Slack it reaches nobody.
         disallowed_tools=["AskUserQuestion"],
+        # No settings files. The agent can write the ones the CLI would read, and a rule in
+        # them ("allow Bash") would approve its own calls. Plugins load from `plugins`.
+        setting_sources=[],
         plugins=[{"type": "local", "path": p.path} for p in plugins],
         skills="all",
         strict_mcp_config=False,
-        # The thread's own /mode wins over the deployment default when it set one.
+        # A mode stored on the thread wins over the deployment default.
         permission_mode=permission_mode or settings.permission_mode,
         can_use_tool=can_use_tool,
         resume=resume,

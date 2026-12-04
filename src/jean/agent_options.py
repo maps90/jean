@@ -18,6 +18,7 @@ from jean.config import Settings
 from jean.persona.identity import DEFAULT_AGENT_NAME, compose_system_prompt
 from jean.ports import ApprovalDecision, ResolvedPlugin
 from jean.sandbox.policy import Sandbox, workspaces
+from jean.session.answer import ANSWER_FORMAT
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +168,8 @@ def build_agent_options(
         system_prompt=compose_system_prompt(persona_text, name=agent_name),
         mcp_servers={**jean_servers, **mcp_servers},
         allowed_tools=[*slack_tool_names, *(schedule_tool_names or []), *(kb_tool_names or [])],
+        # How every turn ends; JeanSession posts it.
+        output_format=ANSWER_FORMAT,
         # It draws a picker in a terminal. In Slack it reaches nobody.
         disallowed_tools=["AskUserQuestion"],
         plugins=[{"type": "local", "path": p.path} for p in plugins],

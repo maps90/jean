@@ -15,6 +15,9 @@ from jean.sandbox.files import read_within
 from jean.slack.render import render_messages
 from jean.slack.timewindow import TimeWindowError, parse_bound
 
+# Long enough for a note, too short for an answer.
+PROGRESS_MAX = 400
+
 _UPLOAD_SCHEMA = {
     "type": "object",
     "properties": {
@@ -119,7 +122,12 @@ def build_slack_mcp(
     with not_in_channel unless this app was invited), so the decision never
     reaches the model."""
 
-    async def _reply(args: dict[str, Any]) -> dict[str, Any]:
+    async def _progress(args: dict[str, Any]) -> dict[str, Any]:
+        if len(args["text"]) > PROGRESS_MAX:
+            return _error(
+                f"not posted: over {PROGRESS_MAX} characters. A progress note is a line or two. "
+                "Findings go in the answer that ends your turn."
+            )
         ts = await chat.reply(channel, thread_ts, args["text"])
         return {"content": [{"type": "text", "text": f"posted (ts={ts})"}]}
 
@@ -256,12 +264,15 @@ def build_slack_mcp(
         }
 
     tools = [
-        tool("reply", "Reply in the current Slack thread. Text is markdown.", {"text": str})(
-            _reply
-        ),
-        tool("edit", "Edit a message previously sent by reply/upload.", {"ts": str, "text": str})(
-            _edit
-        ),
+        tool(
+            "progress",
+            'Post a short note in the thread while you keep working, such as "on it". Never the '
+            "answer or any part of it: that is posted when you end the turn.",
+            {"text": str},
+        )(_progress),
+        tool(
+            "edit", "Edit a message previously sent by progress/upload.", {"ts": str, "text": str}
+        )(_edit),
         tool("upload", "Upload a file to the current Slack thread.", _UPLOAD_SCHEMA)(_upload),
         tool("react", "Add an emoji reaction to a message.", {"ts": str, "emoji": str})(_react),
         tool("unreact", "Remove an emoji reaction from a message.", {"ts": str, "emoji": str})(

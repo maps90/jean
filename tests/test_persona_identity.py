@@ -19,7 +19,7 @@ def test_compose_system_prompt_contains_persona_and_baseline():
     persona = "I am jean, teammate to <@U11111>."
     composed = compose_system_prompt(persona)
     assert persona in composed
-    assert "mcp__jean_slack__reply" in composed
+    assert "mcp__jean_slack__progress" in composed
     assert "request_approval" in composed
     for line in BASELINE_TEMPLATE.format(name="jean").splitlines():
         if line.strip():

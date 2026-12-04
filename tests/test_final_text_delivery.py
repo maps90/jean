@@ -264,3 +264,50 @@ def test_the_prompt_still_demands_upload_for_files():
     """The one thing the automatic path cannot do."""
     prompt = compose_system_prompt("# Persona\n", name="Anya")
     assert "mcp__jean_slack__upload" in prompt
+
+
+# --- a final message that stops where its list should start -----------------
+
+
+def _scripted(replies, *, queries):
+    """A client that answers each query with the next text in `replies`."""
+
+    class _Client:
+        def __init__(self, *, options):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def query(self, text):
+            queries.append(text)
+
+        async def receive_response(self):
+            yield AssistantMessage([TextBlock(replies[len(queries) - 1])])
+            yield FakeResultMessage("s1")
+
+    return _Client
+
+
+@pytest.mark.parametrize(
+    ("replies", "posted", "asked"),
+    [
+        (["Questions before I start:", "Questions:\n1. Which cluster?"], 1, 2),
+        (["**Questions:**", "**Questions:**"], 1, 2),  # asked once, then posted as it is
+        (["Shipped :tada:"], 0, 1),
+        (["All good."], 0, 1),
+    ],
+)
+async def test_a_message_ending_on_a_colon_is_finished_before_it_is_posted(
+    tmp_path, monkeypatch, replies, posted, asked
+):
+    chat, queries = FakeChat(), []
+    client = _scripted(replies, queries=queries)
+    monkeypatch.setitem(_run.__globals__, "_client_factory", lambda _stream: client)
+    await _run(chat, [], tmp_path)
+
+    assert [t for _, _, t in chat.replies] == [replies[posted]]
+    assert len(queries) == asked

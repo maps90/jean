@@ -167,6 +167,8 @@ def build_agent_options(
         system_prompt=compose_system_prompt(persona_text, name=agent_name),
         mcp_servers={**jean_servers, **mcp_servers},
         allowed_tools=[*slack_tool_names, *(schedule_tool_names or []), *(kb_tool_names or [])],
+        # It draws a picker in a terminal. In Slack it reaches nobody.
+        disallowed_tools=["AskUserQuestion"],
         plugins=[{"type": "local", "path": p.path} for p in plugins],
         skills="all",
         strict_mcp_config=False,

@@ -94,6 +94,18 @@ HOUSEKEEPING_TOOLS = frozenset(
 # output lives elsewhere (a KB digest writes Docs); people never see the word.
 SILENT_REPLY = "NO_REPLY"
 
+# Sent once when a turn's final message stops where a list should start. Models do end
+# a turn on "Questions before I start:" with nothing after it, and the thread then waits
+# on questions nobody was asked. It asks for the whole message because none of it has
+# been posted yet.
+UNFINISHED_NUDGE = (
+    "[automatic check, not from a person] Your last message ended at a colon, so whatever "
+    "was meant to follow it is missing. It has not been posted. Write the whole message "
+    "again with that part included. If the missing part was a question you can answer by "
+    "reading or checking something, do that now instead of asking."
+)
+_EMOJI_AT_END = re.compile(r":[a-z0-9_+'-]+:$", re.IGNORECASE)
+
 SLOW_TURN_NOTICE = "_on it \u2014 this one's taking a while, still working._"
 
 # Said instead of SLOW_TURN_NOTICE when the turn is parked on the approval gate.
@@ -187,6 +199,12 @@ def _text_of(msg: object) -> str | None:
         if isinstance(t := getattr(b, "text", None), str) and t.strip()
     ]
     return "\n\n".join(parts) or None
+
+
+def _is_unfinished(text: str | None) -> bool:
+    """Whether a final message promises something after it that is not there."""
+    ending = (text or "").rstrip().rstrip("*_ ")
+    return ending.endswith(":") and not _EMOJI_AT_END.search(ending)
 
 
 class JeanSession:
@@ -632,7 +650,14 @@ class JeanSession:
             notice = APPROVAL_WAIT_NOTICE if parked else self._progress_text()
             # Remembered so _show_progress can keep editing it and the turn's end can
             # remove it. An approval-wait notice stays: it tells people whose move it is.
-            ts = await self._chat.reply(self._channel, self._thread_ts, notice)
+            post = asyncio.ensure_future(self._chat.reply(self._channel, self._thread_ts, notice))
+            try:
+                ts = await asyncio.shield(post)
+            except asyncio.CancelledError:
+                # The turn ended while this was on its way to Slack. Cancelling would not
+                # unsend it, only lose the ts needed to delete it.
+                self._progress_ts = await post
+                raise
             if not parked:
                 self._progress_ts = ts
         except asyncio.CancelledError:
@@ -728,69 +753,86 @@ class JeanSession:
             if getattr(self, "_needs_history", False):
                 self._needs_history = False
                 text = await self._with_thread_history(text)
-            await self._client.query(text)
-            async for msg in self._client.receive_response():
-                # The SDK streams one AssistantMessage per `assistant` record the CLI
-                # writes -- so counting them here tells _settle EXACTLY how many records
-                # this turn still owes the .jsonl, instead of guessing. Matched by class
-                # NAME rather than isinstance: session/ is domain code and must not
-                # import claude_agent_sdk (CLAUDE.md's layering rule) -- the SDK reaches
-                # this class only as an injected client_factory, and its messages are
-                # duck-typed exactly like `session_id` is just below. See
-                # ASSISTANT_MESSAGE_CLASS_NAME for what pins this string against the
-                # real SDK class, and _settle's `count_reliable` for what happens at
-                # runtime if it ever drifts.
-                if type(msg).__name__ == ASSISTANT_MESSAGE_CLASS_NAME:
-                    assistant_msgs += 1
-                    self._rounds = assistant_msgs
-                    self._tools += sum(
-                        1 for b in _blocks_of(msg) if getattr(b, "name", None) is not None
-                    )
-                    spoke = _spoke_after(spoke, msg)
-                    self._spoke = spoke
-                    if _called_a_speaking_tool(msg):
-                        said_anything = True
-                    await self._show_progress(msg)
-                    text = _text_of(msg)
-                    if text:
-                        # Keep only the latest: earlier text is the model narrating
-                        # between tool calls, and posting the running commentary would
-                        # dump its working thread on the user. The last message is the
-                        # answer.
-                        final_text = text
-                    if spoke:
-                        # Text up to here belongs to what was just said; only text
-                        # written after later work can be a separate answer.
-                        final_text = None
-                elif type(msg).__name__ == RESULT_MESSAGE_CLASS_NAME:
-                    # What the turn cost, and how it failed if it did. Read here
-                    # rather than after the loop because the SDK hands it to us
-                    # exactly once, on the way past.
-                    usage = getattr(msg, "usage", None)
-                    cost_usd = getattr(msg, "total_cost_usd", None)
-                    if getattr(msg, "is_error", False):
-                        status = getattr(msg, "api_error_status", None)
-                        if status in RATE_LIMIT_STATUSES:
-                            rate_limited = True
-                elif type(msg).__name__ == RATE_LIMIT_EVENT_CLASS_NAME:
-                    info = getattr(msg, "rate_limit_info", None)
-                    if info is not None:
-                        self._metrics.rate_limit(
-                            # `rate_limit_type` is optional in the SDK, and a None
-                            # label value is rejected by the client library -- which
-                            # would raise here, on the turn's happy path, to report
-                            # a metric. "unknown" keeps the reading.
-                            window=getattr(info, "rate_limit_type", None) or "unknown",
-                            utilization=getattr(info, "utilization", None),
-                            resets_at=getattr(info, "resets_at", None),
+            prompt, nudged = text, False
+            while True:
+                await self._client.query(prompt)
+                async for msg in self._client.receive_response():
+                    # The SDK streams one AssistantMessage per `assistant` record the CLI
+                    # writes -- so counting them here tells _settle EXACTLY how many records
+                    # this turn still owes the .jsonl, instead of guessing. Matched by class
+                    # NAME rather than isinstance: session/ is domain code and must not
+                    # import claude_agent_sdk (CLAUDE.md's layering rule) -- the SDK reaches
+                    # this class only as an injected client_factory, and its messages are
+                    # duck-typed exactly like `session_id` is just below. See
+                    # ASSISTANT_MESSAGE_CLASS_NAME for what pins this string against the
+                    # real SDK class, and _settle's `count_reliable` for what happens at
+                    # runtime if it ever drifts.
+                    if type(msg).__name__ == ASSISTANT_MESSAGE_CLASS_NAME:
+                        assistant_msgs += 1
+                        self._rounds = assistant_msgs
+                        self._tools += sum(
+                            1 for b in _blocks_of(msg) if getattr(b, "name", None) is not None
                         )
-                got = getattr(msg, "session_id", None)
-                if got:
-                    sid = got
-                    self._live_sid = sid  # now we can name the file the CLI is writing
-                    await self._store.upsert_session(
-                        self._channel, self._thread_ts, sdk_session_id=sid
-                    )
+                        spoke = _spoke_after(spoke, msg)
+                        self._spoke = spoke
+                        if _called_a_speaking_tool(msg):
+                            said_anything = True
+                        await self._show_progress(msg)
+                        text = _text_of(msg)
+                        if text:
+                            # Keep only the latest: earlier text is the model narrating
+                            # between tool calls, and posting the running commentary would
+                            # dump its working thread on the user. The last message is the
+                            # answer.
+                            final_text = text
+                        if spoke:
+                            # Text up to here belongs to what was just said; only text
+                            # written after later work can be a separate answer.
+                            final_text = None
+                    elif type(msg).__name__ == RESULT_MESSAGE_CLASS_NAME:
+                        # What the turn cost, and how it failed if it did. Read here
+                        # rather than after the loop because the SDK hands it to us
+                        # exactly once, on the way past.
+                        usage = getattr(msg, "usage", None)
+                        cost_usd = getattr(msg, "total_cost_usd", None)
+                        if getattr(msg, "is_error", False):
+                            status = getattr(msg, "api_error_status", None)
+                            if status in RATE_LIMIT_STATUSES:
+                                rate_limited = True
+                    elif type(msg).__name__ == RATE_LIMIT_EVENT_CLASS_NAME:
+                        info = getattr(msg, "rate_limit_info", None)
+                        if info is not None:
+                            self._metrics.rate_limit(
+                                # `rate_limit_type` is optional in the SDK, and a None
+                                # label value is rejected by the client library -- which
+                                # would raise here, on the turn's happy path, to report
+                                # a metric. "unknown" keeps the reading.
+                                window=getattr(info, "rate_limit_type", None) or "unknown",
+                                utilization=getattr(info, "utilization", None),
+                                resets_at=getattr(info, "resets_at", None),
+                            )
+                    got = getattr(msg, "session_id", None)
+                    if got:
+                        sid = got
+                        self._live_sid = sid  # now we can name the file the CLI is writing
+                        await self._store.upsert_session(
+                            self._channel, self._thread_ts, sdk_session_id=sid
+                        )
+
+                if nudged or spoke or rate_limited or not _is_unfinished(final_text):
+                    break
+                logger.info(
+                    "final message for %s/%s stops at a colon; asking for the rest",
+                    self._channel,
+                    self._thread_ts,
+                )
+                # Each query ends in its own result, so count this one before the next.
+                self._metrics.tokens(trigger=trigger, usage=usage, cost_usd=cost_usd)
+                usage, cost_usd = None, None
+                prompt, nudged = UNFINISHED_NUDGE, True
+
+            if heads_up is not None:
+                heads_up.cancel()  # the answer is next; "still working" would land after it
 
             # Only when the stream was intelligible. Zero AssistantMessages means the
             # structural class-name match found nothing (see ASSISTANT_MESSAGE_CLASS_NAME

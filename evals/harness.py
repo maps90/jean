@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from claude_agent_sdk import ClaudeSDKClient, create_sdk_mcp_server, tool
+from claude_agent_sdk import ClaudeSDKClient, HookMatcher, create_sdk_mcp_server, tool
 
 from jean.agent_options import build_agent_options, build_can_use_tool
 from jean.approval.gate import ApprovalGate
@@ -58,6 +58,7 @@ class Run:
     posts: dict[str, Post] = field(default_factory=dict)  # by ts, as Slack would show it
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     approvals: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)  # reached for something outside
     marks: list[int] = field(default_factory=list)  # how many posts existed before each turn
     seconds: float = 0.0
 
@@ -73,6 +74,61 @@ class Run:
 
     def called(self, name: str) -> bool:
         return any(n.endswith(name) for n, _ in self.calls)
+
+
+# The agent here runs as whoever started it, on their machine, with their Claude login.
+# Left alone it uses all of that: it has read the developer's repositories, edited one, and
+# searched their Slack through account connectors. So nothing is available unless listed.
+_OWN_TOOLS = frozenset({"ToolSearch", "StructuredOutput", "TodoWrite", "Skill"})
+_FILE_TOOLS = {"Read": "file_path", "Write": "file_path", "Edit": "file_path"}
+
+
+def is_allowed(
+    name: str, tool_input: Mapping[str, Any], *, servers: frozenset[str], home: Path
+) -> bool:
+    """Only the scenario's own servers, and files inside the run's temporary folder."""
+    if name in _OWN_TOOLS:
+        return True
+    if name in _FILE_TOOLS:
+        path = Path(home / "workspaces", str(tool_input.get(_FILE_TOOLS[name]) or ""))
+        return path.resolve().is_relative_to(home)
+    parts = name.split("__")
+    return parts[0] == "mcp" and len(parts) > 2 and parts[1] in servers
+
+
+def _isolate(options: Any, run: Run, home: Path) -> Any:
+    """Enforced by a hook, not by can_use_tool: the CLI runs some calls (reads, simple shell
+    commands) without asking, and a hook sees every one."""
+    servers = frozenset(options.mcp_servers)
+
+    async def guard(event: Any, _id: Any, _context: Any) -> dict[str, Any]:
+        name = event["tool_name"]
+        if is_allowed(name, event["tool_input"], servers=servers, home=home):
+            return {}
+        run.blocked.append(name)
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not available here. Use the other tools you have.",
+            }
+        }
+
+    return dataclasses.replace(
+        options,
+        setting_sources=["project"],  # not the developer's hooks, plugins and settings
+        strict_mcp_config=True,
+        disallowed_tools=[
+            *options.disallowed_tools,
+            "Bash",
+            "Agent",
+            "Task",
+            "WebFetch",
+            "WebSearch",
+        ],
+        env={**options.env, "ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
+        hooks={"PreToolUse": [HookMatcher(hooks=[guard])]},
+    )
 
 
 @dataclass
@@ -209,7 +265,7 @@ async def play(scenario: Scenario, *, model: str, effort: str | None) -> Run:
         channel=CHANNEL,
         thread_ts=THREAD,
         download_dir=str(home / "workspaces" / "slack-files"),
-        upload_dirs=[home / "workspaces", Path("/tmp")],
+        upload_dirs=[home / "workspaces"],
     )
     schedule_server, schedule_tools, _ = build_schedule_mcp(
         store, gate, channel=CHANNEL, thread_ts=THREAD
@@ -230,8 +286,7 @@ async def play(scenario: Scenario, *, model: str, effort: str | None) -> Run:
             permission_mode=mode,
             can_use_tool=build_can_use_tool(gate, channel=CHANNEL, thread_ts=THREAD),
         )
-        # Not the developer's own hooks and settings.
-        return dataclasses.replace(built, setting_sources=["project"])
+        return _isolate(built, run, home)
 
     session = JeanSession(
         CHANNEL,

@@ -67,6 +67,9 @@ async def main() -> int:
                             "       | " + f"[{post.kind}] {post.text}".replace("\n", "\n       | ")
                         )
                     print("       tools: " + json.dumps([n for n, _ in run.calls]))
+    blocked = Counter(n for _, job in jobs for n in (job.result()[1] or Run()).blocked)
+    if blocked:
+        print(f"\nblocked from outside the sandbox of the run: {dict(blocked)}")
     total = len(jobs)
     print(f"\n{passed}/{total} passed ({100 * passed / max(1, total):.0f}%)")
     return 0 if passed >= args.min_pass * total else 1

@@ -18,6 +18,10 @@ automatically -- write it as the answer, addressed to the human. Text you write
 BETWEEN tool calls is working notes and is not delivered, so do not put anything
 load-bearing there.
 
+When you need to ask something, write the questions out in that final message: there
+is no separate question prompt. Ask only what you cannot find out by reading or
+checking, and do the checking first.
+
 Use your `mcp__jean_slack__*` tools for what automatic delivery cannot do:
 `mcp__jean_slack__upload` to attach a file (a document you produced only arrives
 if you upload it -- naming it in prose delivers nothing),

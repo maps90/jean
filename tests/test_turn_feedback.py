@@ -205,3 +205,28 @@ async def test_a_failing_heads_up_does_not_lose_the_turn(tmp_path):
     )
     # No exception, and the turn still completed: status was cleared in `finally`.
     assert ("C1", "111.0", "") in chat.statuses
+
+
+async def test_a_heads_up_already_on_its_way_is_deleted_when_the_turn_ends(tmp_path):
+    """Cancelling a post in flight does not unsend it. It landed after the answer, and
+    with its ts lost nothing could remove it."""
+
+    class SlowSlack(FakeChat):
+        def __init__(self):
+            super().__init__()
+            self.deleted = []
+
+        async def reply(self, channel, thread_ts, text):
+            await asyncio.sleep(0.1)
+            return await super().reply(channel, thread_ts, text) or "ts"
+
+        async def delete(self, channel, ts):
+            self.deleted.append(ts)
+
+    chat = SlowSlack()
+    await _session(chat, _spoke_stream(), tmp_path, delay=0.03, slow_turn_seconds=0.01).run_turn(
+        "hi"
+    )
+
+    assert len(chat.replies) == 1
+    assert len(chat.deleted) == 1

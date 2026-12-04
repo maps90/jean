@@ -46,12 +46,14 @@ CHANNEL, THREAD, APPROVER = "C0RELEASECHECK", "1700000000.000100", "U0RELEASECHE
 READS: dict[str, tuple[str, dict[str, Any]]] = {
     "kubernetes": ("namespaces_list", {}),
     "grafana": ("list_datasources", {}),
-    "elasticsearch": ("list_indices", {"indexPattern": "*"}),
+    "elasticsearch": ("search", {"index": "*", "queryBody": {"size": 0}}),
     "argocd": ("list_applications", {}),
     "portico": ("portico__list_connections", {}),
     "clickhouse": ("list_databases", {}),
     "superset": ("health_check", {}),
 }
+# Called by the check itself but not given to the agent: these tools can return any record.
+CHECK_ONLY = frozenset({"elasticsearch"})
 # jean's own tools. They post to a list in memory, not to Slack.
 OWN_TOOLS = ("progress", "edit", "react", "unreact", "upload", "request_approval")
 
@@ -65,9 +67,13 @@ def read_for(server: str) -> tuple[str, dict[str, Any]] | None:
     return next((read for kind, read in READS.items() if server.endswith(kind)), None)
 
 
+def agent_read_for(server: str) -> tuple[str, dict[str, Any]] | None:
+    return None if server.endswith(tuple(CHECK_ONLY)) else read_for(server)
+
+
 def allowed_tools(servers: list[str]) -> set[str]:
     """Everything the agent may call, by exact name."""
-    reads = {f"mcp__{server}__{read[0]}" for server in servers if (read := read_for(server))}
+    reads = {f"mcp__{server}__{read[0]}" for server in servers if (read := agent_read_for(server))}
     return reads | {f"mcp__jean_slack__{name}" for name in OWN_TOOLS} | set(HARMLESS_TOOLS)
 
 
@@ -259,8 +265,8 @@ async def run(*, show: bool) -> int:
             if show:
                 report.say("      | " + answer.replace("\n", "\n      | "))
 
-        usable = next((s for s in runtime.connected_servers if read_for(s)), None)
-        if usable and (read := read_for(usable)):
+        usable = next((s for s in runtime.connected_servers if agent_read_for(s)), None)
+        if usable and (read := agent_read_for(usable)):
             await ask(
                 "the agent uses a tool and answers",
                 f"Call the `{read[0]}` tool of `{usable}` once and tell me in one sentence how many "

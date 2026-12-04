@@ -5,6 +5,7 @@ from __future__ import annotations
 from jean.approval.risk import Risk, classify_risk
 from jean.rehearsal import HARMLESS_TOOLS
 from jean.release_check import (
+    CHECK_ONLY,
     OWN_TOOLS,
     READS,
     Report,
@@ -22,7 +23,7 @@ def test_the_agent_may_use_exactly_these_tools():
     assert {tool for tool, _ in READS.values()} == {
         "namespaces_list",
         "list_datasources",
-        "list_indices",
+        "search",
         "list_applications",
         "portico__list_connections",
         "list_databases",
@@ -59,7 +60,9 @@ def test_list_shows_every_read(capsys, monkeypatch):
     monkeypatch.setattr("sys.argv", ["release_check", "--list"])
     assert main() == 0
     out = capsys.readouterr().out
-    assert all(tool in out for tool, _ in READS.values())
+    given = [tool for kind, (tool, _) in READS.items() if kind not in CHECK_ONLY]
+    assert all(tool in out for tool in given)
+    assert "elasticsearch" not in out  # its search could return any record
     assert all(tool in out for tool in OWN_TOOLS)
 
 

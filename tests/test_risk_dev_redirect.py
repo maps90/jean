@@ -43,13 +43,6 @@ def test_silencing_stderr_does_not_make_a_read_only_command_risky():
     assert _risk("kubectl get pods -n devops 2>/dev/null") is Risk.SAFE
 
 
-def test_a_redirect_does_not_change_what_a_fetch_is_judged_on():
-    """The redirect is harmless either way; the METHOD decides. This guards against
-    a fix to the /dev/ pattern that loosens or tightens more than the redirect."""
-    assert _risk("curl -s https://example.com >/dev/null 2>&1") is Risk.SAFE
-    assert _risk("curl -X POST https://example.com >/dev/null 2>&1") is Risk.RISKY
-
-
 # --- what the pattern was actually for -------------------------------------
 
 

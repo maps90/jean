@@ -217,8 +217,8 @@ def test_mcp_evict_tool_is_risky():
     assert classify_risk("mcp__x__nodes_evict", {}) is Risk.RISKY
 
 
-def test_mcp_uncordon_tool_is_safe():
-    assert classify_risk("mcp__x__nodes_uncordon", {}) is Risk.SAFE
+def test_mcp_uncordon_tool_asks():
+    assert classify_risk("mcp__x__nodes_uncordon", {}) is Risk.RISKY
 
 
 @pytest.mark.parametrize(
@@ -246,13 +246,6 @@ def test_grep_for_https_is_safe():
 
 def test_ls_var_mail_is_safe():
     assert classify_risk("Bash", {"command": "ls /var/mail/"}) is Risk.SAFE
-
-
-def test_curl_is_judged_by_method_not_by_the_word():
-    """curl left _EXTERNAL: reading changes nothing, so a GET runs. A write still
-    asks, wherever it points. See tests/test_risk_fetch.py for the full rule."""
-    assert classify_risk("Bash", {"command": "curl https://x"}) is Risk.SAFE
-    assert classify_risk("Bash", {"command": "curl -X DELETE https://x"}) is Risk.RISKY
 
 
 def test_scp_still_risky_after_narrowing():

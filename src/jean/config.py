@@ -70,9 +70,8 @@ class Settings(BaseSettings):
     # mutations run unattended, the four risky categories ask a human, and
     # "Always allow" silences a repeated pattern for the session. "default" is
     # the mode where the CLI calls the permission hook for every mutating tool
-    # so the classifier can decide. Reachable per-thread via `/mode`:
-    # "plan" makes the agent present a plan first; "bypassPermissions" skips the
-    # hook entirely, leaving only the agent-chosen request_approval tool.
+    # so the classifier can decide. Do not set "bypassPermissions": it skips the hook, and
+    # with it every approval.
     permission_mode: str = "default"
     health_port: int = 8080
     # The `agent` label on every exported metric. Defaults to db_schema, which is

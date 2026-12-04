@@ -190,7 +190,7 @@ class JeanSession:
         self._metrics = metrics or NullMetrics()
         self._client: Any | None = None
         # The permission mode the cached client was opened with; the SDK fixes
-        # it at connect, so a later /mode only lands on a fresh client.
+        # it at connect, so a later change only lands on a fresh client.
         self._mode: str | None = None
         self._seen_seq: int = 0  # turn_seq this instance's client is current with
         self._sid: str | None = None  # session id its transcript is stored under
@@ -582,7 +582,7 @@ class JeanSession:
             # One read of the row serves both reasons a cached client can be wrong.
             row = await self._store.get_session(self._channel, self._thread_ts)
             if self._client is not None:
-                # `/mode` may have run since this client was opened -- on this worker
+                # The stored mode may have changed since this client was opened -- on this worker
                 # or, in the stateless-worker model, on any other one. permission_mode
                 # is baked into the client at connect, so honour a change by dropping
                 # the cached client; the reconnect below resumes the same sdk session.

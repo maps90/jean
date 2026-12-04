@@ -23,15 +23,6 @@ FAILED_TURN_NOTICE = (
     "if it keeps happening, my logs have the error."
 )
 
-ALLOWED_PERMISSION_MODES = {
-    "default",
-    "acceptEdits",
-    "plan",
-    "bypassPermissions",
-    "dontAsk",
-    "auto",
-}
-
 
 def ephemeral_for(result: str) -> str | None:
     """What to tell the clicker privately, if anything. A decided request has
@@ -61,9 +52,8 @@ def files_of(event: dict[str, Any]) -> tuple[FileRef, ...]:
 
 def help_text(agent_name: str) -> str:
     return (
-        f"{agent_name} commands:\n"
-        f"/mode <mode> - set this thread's permission mode "
-        f"({', '.join(sorted(ALLOWED_PERMISSION_MODES))})\n"
+        f"Mention {agent_name} in a thread, or send a DM. Follow-ups in the same thread need no "
+        "mention. Anything that changes something asks for approval with a card first.\n"
         "/help - show this message"
     )
 
@@ -235,19 +225,7 @@ class Gateway:
     async def on_action(self, action_id: str, user_id: str) -> str:
         return await self._gate.handle_action(action_id, user_id)
 
-    async def on_command(
-        self, command: str, channel: str, thread_ts: str, user_id: str, text: str
-    ) -> str:
-        del user_id  # not needed today; kept for future auditing/authz on commands
-        if command == "/mode":
-            mode = text.strip()
-            if mode not in ALLOWED_PERMISSION_MODES:
-                return (
-                    f"unknown permission mode {mode!r}. allowed: "
-                    f"{', '.join(sorted(ALLOWED_PERMISSION_MODES))}"
-                )
-            await self._store.upsert_session(channel, thread_ts, permission_mode=mode, touch=False)
-            return f"permission mode set to {mode!r} for this thread"
+    async def on_command(self, command: str) -> str:
         if command == "/help":
             return help_text(self._soul_provider().identity.name)
         return f"unknown command {command!r}"
@@ -319,26 +297,7 @@ def register(
                 channel=body["channel"]["id"], user=user_id, text=message
             )
 
-    @app.command("/mode")
-    async def _on_mode(ack: Callable, command: dict, respond: Callable) -> None:
-        await ack()
-        result = await gw.on_command(
-            "/mode",
-            command["channel_id"],
-            command.get("thread_ts", command["channel_id"]),
-            command["user_id"],
-            command.get("text", ""),
-        )
-        await respond(result)
-
     @app.command("/help")
-    async def _on_help(ack: Callable, command: dict, respond: Callable) -> None:
+    async def _on_help(ack: Callable, respond: Callable) -> None:
         await ack()
-        result = await gw.on_command(
-            "/help",
-            command["channel_id"],
-            command.get("thread_ts", command["channel_id"]),
-            command["user_id"],
-            "",
-        )
-        await respond(result)
+        await respond(await gw.on_command("/help"))

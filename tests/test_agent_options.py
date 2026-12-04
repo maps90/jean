@@ -151,3 +151,18 @@ def test_schedule_server_is_optional(monkeypatch):
         resume=None,
     )
     assert "jean_schedule" not in opts.mcp_servers
+
+
+def test_settings_files_the_agent_can_write_are_not_read(monkeypatch):
+    """One allow rule in them would approve the agent's own calls."""
+    options = build_agent_options(
+        persona_text="p",
+        slack_server={},
+        slack_tool_names=[],
+        mcp_servers={},
+        plugins=[],
+        settings=_settings(monkeypatch),
+        can_use_tool=_allow,
+        resume=None,
+    )
+    assert options.setting_sources == []

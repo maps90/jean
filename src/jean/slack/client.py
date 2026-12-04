@@ -5,6 +5,7 @@ import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from slack_sdk.errors import SlackApiError
 
@@ -39,7 +40,7 @@ async def _aiohttp_fetch(url: str, token: str) -> bytes:
         http.get(url, headers={"Authorization": f"Bearer {token}"}) as resp,
     ):
         resp.raise_for_status()
-        if resp.content_type == "text/html" and "files.slack.com" in url:
+        if resp.content_type == "text/html" and urlsplit(url).hostname == "files.slack.com":
             raise RuntimeError("Slack returned its login page -- is files:read granted?")
         return await resp.read()
 

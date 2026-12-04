@@ -68,6 +68,8 @@ class ApprovalGate:
         self._pending: dict[tuple[str, str], int] = {}
         # Ids being waited on by THIS worker, so a shutdown can settle them.
         self._open: set[str] = set()
+        # (channel, thread_ts) -> what was not approved there since it was last collected.
+        self._refused: dict[tuple[str, str], list[str]] = {}
         self._stopping = False
 
     async def shut_down(self) -> None:
@@ -81,6 +83,12 @@ class ApprovalGate:
     def pending_for(self, channel: str, thread_ts: str) -> bool:
         """Does this thread have an approval outstanding on THIS worker?"""
         return self._pending.get((channel, thread_ts), 0) > 0
+
+    def take_refused(self, channel: str, thread_ts: str) -> list[str]:
+        """What this thread was asked to approve and did not get, then forget it. The agent
+        often reaches its goal another way, and the thread should not have to guess whether
+        the thing on the card was run."""
+        return self._refused.pop((channel, thread_ts), [])
 
     async def active_grant(self, channel: str, thread_ts: str) -> str | None:
         """Who granted this thread, if a grant is still live; else None."""
@@ -158,6 +166,8 @@ class ApprovalGate:
         # timeout). Without this the message keeps its live buttons and a
         # decided request looks untouched, so people click it again.
         await self._retire(channel, ts, summary, decision)
+        if not decision.approved:
+            self._refused.setdefault(key, []).append(_refusal(summary, decision))
         return decision
 
     async def _retire(
@@ -192,6 +202,15 @@ class ApprovalGate:
         if not resolved:
             return "gone"
         return "approved" if approved else "denied"
+
+
+def _refusal(summary: str, decision: ApprovalDecision) -> str:
+    what = " ".join(summary.replace("```", " ").split())
+    what = what if len(what) <= 90 else what[:89] + "…"
+    why = {BY_TIMEOUT: "nobody answered in time", BY_RESTART: "I restarted first"}.get(
+        decision.by, f"denied by <@{decision.by}>"
+    )
+    return f"Not run: {what} ({why})"
 
 
 def _notification(text: str) -> str:

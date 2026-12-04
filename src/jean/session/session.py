@@ -165,6 +165,8 @@ class JeanSession:
         # and a default of "nothing pending" keeps single-process and test wiring
         # working without claiming an approval that does not exist.
         approval_pending: Callable[[], bool] | None = None,
+        # What this thread refused to approve since last asked, as lines to post.
+        take_refused: Callable[[], list[str]] | None = None,
         # Where per-turn cost and health counters go. Defaults to the no-op sink so
         # tests and single-process runs wire nothing; server.py injects the real one.
         metrics: MetricsSink | None = None,
@@ -184,6 +186,7 @@ class JeanSession:
         self._settle_quiet = settle_quiet
         self._slow_turn_seconds = slow_turn_seconds
         self._approval_pending = approval_pending or (lambda: False)
+        self._take_refused = take_refused or list
         self._metrics = metrics or NullMetrics()
         self._client: Any | None = None
         # The permission mode the cached client was opened with; the SDK fixes
@@ -487,6 +490,10 @@ class JeanSession:
                 "the last thing the agent wrote" if last_text else "a notice",
             )
             text, outcome = last_text or MUTE_TURN_NOTICE, "notice"
+        refused = self._take_refused()
+        if refused:
+            more = [f"and {len(refused) - 3} more"] if len(refused) > 3 else []
+            text += "\n\n" + "\n".join(f"_{line}_" for line in [*refused[:3], *more])
         try:
             await self._chat.reply(self._channel, self._thread_ts, text)
         except Exception:
@@ -521,7 +528,7 @@ class JeanSession:
                 parked = bool(self._approval_pending())
             notice = APPROVAL_WAIT_NOTICE if parked else self._progress_text()
             # Remembered so _show_progress can keep editing it and the turn's end can
-            # remove it. An approval-wait notice stays: it tells people whose move it is.
+            # remove it.
             post = asyncio.ensure_future(self._chat.reply(self._channel, self._thread_ts, notice))
             try:
                 ts = await asyncio.shield(post)
@@ -530,8 +537,9 @@ class JeanSession:
                 # unsend it, only lose the ts needed to delete it.
                 self._progress_ts = await post
                 raise
-            if not parked:
-                self._progress_ts = ts
+            # Kept for the approval notice too: once the card is decided, "nothing moves"
+            # is false, so it becomes the progress line and goes when the turn ends.
+            self._progress_ts = ts
         except asyncio.CancelledError:
             raise  # the turn finished first -- nothing to say
         except Exception:
@@ -568,6 +576,7 @@ class JeanSession:
         # Nobody is waiting on a scheduled run, so a progress message there is noise.
         if self._slow_turn_seconds > 0 and trigger == "human":
             heads_up = asyncio.create_task(self._heads_up_after(self._slow_turn_seconds))
+        self._take_refused()  # left over from a turn that crashed before it could say so
         await self._chat.set_status(self._channel, self._thread_ts, "is thinking...")
         try:
             # One read of the row serves both reasons a cached client can be wrong.

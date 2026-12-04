@@ -232,6 +232,7 @@ async def play(scenario: Scenario, *, model: str, effort: str | None) -> Run:
         max_transcript_bytes=32 * 1024 * 1024,
         slow_turn_seconds=8.0,
         approval_pending=lambda: gate.pending_for(CHANNEL, THREAD),
+        take_refused=lambda: gate.take_refused(CHANNEL, THREAD),
     )
     started = time.monotonic()
     try:

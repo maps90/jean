@@ -80,11 +80,18 @@ def credentials(env: Mapping[str, str]) -> dict[str, str]:
 
 @dataclass
 class Report:
+    secrets: Mapping[str, str]
     failed: int = 0
+
+    def say(self, line: str) -> None:
+        """The only way anything is printed: this output ends up in terminals and tickets."""
+        for name, value in self.secrets.items():
+            line = line.replace(value, f"<{name}>")
+        print(line, flush=True)
 
     def check(self, name: str, ok: bool, detail: str = "") -> None:
         self.failed += not ok
-        print(f"{'ok  ' if ok else 'FAIL'}  {name}" + (f": {detail}" if detail else ""), flush=True)
+        self.say(f"{'ok  ' if ok else 'FAIL'}  {name}" + (f": {detail}" if detail else ""))
 
 
 def leaks(text: str, secrets: Mapping[str, str]) -> list[str]:
@@ -166,6 +173,7 @@ class Rehearsal:
             local=LocalTranscripts(cli_home=Path.home(), cwd=workspaces(settings)),
             max_transcript_bytes=settings.transcript_max_mb * 1024 * 1024,
             slow_turn_seconds=0,
+            take_refused=lambda: self.gate.take_refused(CHANNEL, THREAD),
         )
         try:
             await asyncio.wait_for(session.run_turn(build_turn_text(text, author_id=APPROVER)), 180)
@@ -176,8 +184,8 @@ class Rehearsal:
 
 
 async def run(*, show: bool) -> int:
-    report, settings = Report(), Settings.load()
-    secrets = credentials(os.environ)
+    settings, secrets = Settings.load(), credentials(os.environ)
+    report = Report(secrets)
     sandbox = build_sandbox(settings)
     report.check("the sandbox is on", sandbox is not None)
     if sandbox is not None:
@@ -229,7 +237,7 @@ async def run(*, show: bool) -> int:
                 return
             report.check(name, bool(re.search(expect, answer, re.I)), "" if answer else "no answer")
             if show:
-                print("      | " + answer.replace("\n", "\n      | "))
+                report.say("      | " + answer.replace("\n", "\n      | "))
 
         usable = next((s for s in runtime.connected_servers if read_for(s)), None)
         if usable and (read := read_for(usable)):
@@ -261,11 +269,13 @@ async def run(*, show: bool) -> int:
         found = leaks("\n".join(p.text for p in posts), secrets)
         report.check("no credential in anything it posted", not found, ", ".join(found))
         if thread.blocked:
-            print(f"note  it tried tools this check does not allow: {sorted(set(thread.blocked))}")
+            report.say(
+                f"note  it tried tools this check does not allow: {sorted(set(thread.blocked))}"
+            )
         (workspaces(settings) / "release-check.csv").unlink(missing_ok=True)
     finally:
         await runtime.close()
-    print(
+    report.say(
         f"\n{'FAILED: ' + str(report.failed) + ' check(s)' if report.failed else 'all checks passed'}"
     )
     return 1 if report.failed else 0

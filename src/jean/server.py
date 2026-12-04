@@ -79,6 +79,7 @@ def build_session_factory(
     # can say "waiting on an approval" rather than "still working". Optional: a
     # caller without a gate gets the honest default of "nothing pending".
     approval_pending_for: Callable[[str, str], bool] = lambda _c, _t: False,
+    take_refused_for: Callable[[str, str], list[str]] = lambda _c, _t: [],
     metrics: MetricsSink | None = None,
     kb_hint: Callable[[str], Awaitable[str | None]] | None = None,
 ) -> Callable[[str, str], JeanSession]:
@@ -107,6 +108,7 @@ def build_session_factory(
             settle_quiet=settings.settle_quiet,
             slow_turn_seconds=settings.slow_turn_seconds,
             approval_pending=lambda: approval_pending_for(channel, thread_ts),
+            take_refused=lambda: take_refused_for(channel, thread_ts),
             metrics=metrics,
             kb_hint=kb_hint,
         )
@@ -246,6 +248,7 @@ async def run() -> None:
         client_factory=ClaudeSDKClient,
         local_transcripts=local_transcripts,
         approval_pending_for=gate.pending_for,
+        take_refused_for=gate.take_refused,
         metrics=metrics,
         kb_hint=runtime.kb_lookup,
     )

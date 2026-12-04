@@ -74,6 +74,7 @@ Slack (Socket Mode)  ── load-balances events across all connected workers �
 | `approval/gate.py` | Block Kit approval requests via the `ApprovalCoordinator` port |
 | `approval/policy.py` | Renders a tool call as the request a human approves (and why a denial says what it says) |
 | `session/session.py` | One resumable claude-agent turn loop per thread; hydrates/archives its transcript around each turn, dropping a cached client when `turn_seq` or the permission mode moved without it |
+| `session/answer.py` | The form every turn ends with (`done`, `question`, `silent`) and the text it posts |
 | `session/transcript.py` | Locate/read/write the claude CLI's on-disk transcript for a session id |
 | `session/manager.py` | Per-worker session cache + `ThreadLock` serialization + idle sweep |
 | `sandbox/launch.py` | `jean-cli`, started in place of the claude CLI: clean environment, Landlock, then exec |
@@ -105,7 +106,10 @@ Slack (Socket Mode)  ── load-balances events across all connected workers �
    hands the turn to `SessionManager`.
 3. `JeanSession` opens (or resumes, via the stored `sdk_session_id`) a
    `ClaudeSDKClient`, sets a "thinking…" status, and feeds the message.
-4. The agent works; to speak it calls `mcp__jean_slack__reply`. Any tool the CLI
+4. The agent works, and ends the turn by filling in the answer form
+   (`session/answer.py`, sent as the SDK's `output_format`). jean posts that and nothing
+   else as the answer; `mcp__jean_slack__progress` is only for short notes on the way.
+   Any tool the CLI
    will not auto-allow -- Bash, Write, Edit; i.e. everything outside
    `allowed_tools` and its read-only set -- suspends on the SDK's `can_use_tool`
    hook (`agent_options.build_can_use_tool`), which asks the same gate. The agent
@@ -143,7 +147,7 @@ write-behind: when `receive_response()` returns, the user has their answer but t
 in it — and a cold worker that hydrates *that* hands the CLI a hanging turn, which
 it papers over with a synthetic "Continue from where you left off.", losing the
 real answer for good. Nor is it enough to wait for the `assistant` count to merely
-rise: a real jean turn always goes through `mcp__jean_slack__reply`, so it writes
+rise: a real jean turn ends by calling the answer tool, so it writes
 *several* `assistant` records (each tool_use, then the final text) and the CLI
 flushes the early ones mid-turn. So `JeanSession` waits for an exact target — the
 records already on disk before `query()`, plus the `AssistantMessage`s the SDK

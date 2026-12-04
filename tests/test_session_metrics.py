@@ -81,6 +81,9 @@ class ResultMessage:
     total_cost_usd: float | None = None
     is_error: bool = False
     api_error_status: int | None = None
+    structured_output: Any = field(
+        default_factory=lambda: {"answer": {"status": "done", "message": "ANSWER"}}
+    )
 
 
 @dataclass
@@ -207,34 +210,23 @@ def _session(tmp_path: Path, messages, *, chat=None, metrics=None, factory=None,
 # -- outcome classification ---------------------------------------------------
 
 
-async def test_outcome_ok_when_the_agent_called_a_speaking_tool(tmp_path: Path):
-    messages = [
-        _assistant(tool="mcp__jean_slack__reply", text="posted"),
-        ResultMessage(session_id="s1"),
-    ]
+async def test_outcome_ok_when_the_answer_is_posted(tmp_path: Path):
+    messages = [_assistant(tool="StructuredOutput"), ResultMessage(session_id="s1")]
     session, _s, chat, metrics = _session(tmp_path, messages)
     await session.run_turn("hi")
 
     assert metrics.outcomes == ["ok"]
-    assert chat.replies == []  # the agent spoke for itself; no _deliver
-
-
-async def test_outcome_ok_when_deliver_posts_the_final_text(tmp_path: Path):
-    """`_deliver` is the NORMAL path, not a rescue -- a turn that ends in real
-    text delivered to the thread is a success, not a defect."""
-    messages = [_assistant(text="here is your answer"), ResultMessage(session_id="s1")]
-    session, _s, chat, metrics = _session(tmp_path, messages)
-    await session.run_turn("hi")
-
-    assert metrics.outcomes == ["ok"]
-    assert chat.replies[0][2] == "here is your answer"
+    assert [text for _, _, text in chat.replies] == ["ANSWER"]
 
 
 async def test_outcome_notice_when_the_turn_produced_no_answer_at_all(tmp_path: Path):
     """The JEAN_EFFORT=low failure: the agent does the work, never replies, and
     nothing raises. A success counter that only watched for exceptions would
     score this 100% healthy."""
-    messages = [_assistant(tool="Bash"), ResultMessage(session_id="s1")]
+    messages = [
+        _assistant(tool="Bash"),
+        ResultMessage(session_id="s1", structured_output=None),
+    ]
     session, _s, chat, metrics = _session(tmp_path, messages)
     await session.run_turn("hi")
 

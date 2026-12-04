@@ -34,11 +34,19 @@ class AssistantMessage:
 
 
 @dataclass
-class FakeResultMessage:
+class ResultMessage:
     session_id: str
+    structured_output: object = field(
+        default_factory=lambda: {"answer": {"status": "done", "message": "ANSWER"}}
+    )
 
 
 class FakeChat:
+    @property
+    def notes(self):
+        """What was posted besides the answer."""
+        return [r for r in self.replies if r[2] != "ANSWER"]
+
     def __init__(self, fail_reply: bool = False):
         self.statuses: list[tuple[str, str, str]] = []
         self.replies: list[tuple[str, str, str]] = []
@@ -100,11 +108,11 @@ def _session(chat, stream, tmp_path, *, delay=0.0, **kw):
     )
 
 
-def _spoke_stream():
+def _answered_stream():
     return [
         AssistantMessage([ToolUseBlock(name="mcp__plugin_grafana_grafana__query_prometheus")]),
-        AssistantMessage([ToolUseBlock(name="mcp__jean_slack__reply")]),
-        FakeResultMessage(session_id="s1"),
+        AssistantMessage([ToolUseBlock(name="StructuredOutput")]),
+        ResultMessage(session_id="s1"),
     ]
 
 
@@ -117,24 +125,25 @@ async def test_a_completed_turn_logs_its_shape(tmp_path, caplog):
     the whole idle window after the turn, so its elapsed time is session age."""
     chat = FakeChat()
     with caplog.at_level(logging.INFO, logger="jean.session"):
-        await _session(chat, _spoke_stream(), tmp_path).run_turn("check ES")
+        await _session(chat, _answered_stream(), tmp_path).run_turn("check ES")
 
     line = " ".join(r.getMessage() for r in caplog.records)
     assert "turn done" in line, line
-    for field_ in ("C1", "111.0", "rounds=2", "tools=2", "spoke=True"):
+    for field_ in ("C1", "111.0", "rounds=2", "tools=2", "answer=done"):
         assert field_ in line, f"{field_!r} missing from {line!r}"
     assert "secs=" in line, line
 
 
-async def test_a_mute_turn_is_logged_as_such(tmp_path, caplog):
-    """spoke=False is the signal that #35's fallback fired -- the one field that
-    distinguishes a healthy turn from the silent failure."""
+async def test_a_turn_without_an_answer_is_logged_as_such(tmp_path, caplog):
     chat = FakeChat()
-    stream = [AssistantMessage([TextBlock("the answer")]), FakeResultMessage(session_id="s1")]
+    stream = [
+        AssistantMessage([TextBlock("cut short")]),
+        ResultMessage(session_id="s1", structured_output=None),
+    ]
     with caplog.at_level(logging.INFO, logger="jean.session"):
         await _session(chat, stream, tmp_path).run_turn("hi")
 
-    assert "spoke=False" in " ".join(r.getMessage() for r in caplog.records)
+    assert "answer=None outcome=notice" in " ".join(r.getMessage() for r in caplog.records)
 
 
 async def test_a_failed_turn_still_logs(tmp_path, caplog):
@@ -159,48 +168,48 @@ async def test_a_fast_turn_posts_no_heads_up(tmp_path):
     """Quick lookups must stay clean -- an unconditional "on it" would spam every
     one of them, which is why the persona instruction says to skip them."""
     chat = FakeChat()
-    await _session(chat, _spoke_stream(), tmp_path, slow_turn_seconds=5.0).run_turn("ping")
+    await _session(chat, _answered_stream(), tmp_path, slow_turn_seconds=5.0).run_turn("ping")
 
-    assert chat.replies == []
+    assert chat.notes == []
 
 
 async def test_a_slow_turn_gets_a_heads_up_while_it_runs(tmp_path):
     """The actual complaint was silence, not duration. After the threshold the
     thread says something, so waiting is legible instead of looking broken."""
     chat = FakeChat()
-    await _session(chat, _spoke_stream(), tmp_path, delay=0.12, slow_turn_seconds=0.02).run_turn(
+    await _session(chat, _answered_stream(), tmp_path, delay=0.12, slow_turn_seconds=0.02).run_turn(
         "long investigation"
     )
 
-    assert len(chat.replies) == 1, chat.replies
-    assert chat.replies[0][0:2] == ("C1", "111.0")
-    assert chat.replies[0][2].strip() != ""
+    assert len(chat.notes) == 1, chat.notes
+    assert chat.notes[0][0:2] == ("C1", "111.0")
+    assert chat.notes[0][2].strip() != ""
 
 
 async def test_the_heads_up_is_cancelled_once_the_turn_finishes(tmp_path):
     """It must never land after the answer: a "still working" note arriving second
     reads as a second, contradictory turn."""
     chat = FakeChat()
-    await _session(chat, _spoke_stream(), tmp_path, slow_turn_seconds=0.05).run_turn("hi")
+    await _session(chat, _answered_stream(), tmp_path, slow_turn_seconds=0.05).run_turn("hi")
     await asyncio.sleep(0.15)  # well past the threshold
 
-    assert chat.replies == []
+    assert chat.notes == []
 
 
 async def test_zero_disables_the_heads_up(tmp_path):
     chat = FakeChat()
-    await _session(chat, _spoke_stream(), tmp_path, delay=0.08, slow_turn_seconds=0.0).run_turn(
+    await _session(chat, _answered_stream(), tmp_path, delay=0.08, slow_turn_seconds=0.0).run_turn(
         "hi"
     )
 
-    assert chat.replies == []
+    assert chat.notes == []
 
 
 async def test_a_failing_heads_up_does_not_lose_the_turn(tmp_path):
     """The note is a nicety; the answer is not. A Slack failure here must not
     propagate into the turn."""
     chat = FakeChat(fail_reply=True)
-    await _session(chat, _spoke_stream(), tmp_path, delay=0.1, slow_turn_seconds=0.02).run_turn(
+    await _session(chat, _answered_stream(), tmp_path, delay=0.1, slow_turn_seconds=0.02).run_turn(
         "hi"
     )
     # No exception, and the turn still completed: status was cleared in `finally`.
@@ -224,9 +233,9 @@ async def test_a_heads_up_already_on_its_way_is_deleted_when_the_turn_ends(tmp_p
             self.deleted.append(ts)
 
     chat = SlowSlack()
-    await _session(chat, _spoke_stream(), tmp_path, delay=0.03, slow_turn_seconds=0.01).run_turn(
+    await _session(chat, _answered_stream(), tmp_path, delay=0.03, slow_turn_seconds=0.01).run_turn(
         "hi"
     )
 
-    assert len(chat.replies) == 1
+    assert len(chat.notes) == 1
     assert len(chat.deleted) == 1

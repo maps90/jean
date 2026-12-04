@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import logging
 import math
-import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -18,6 +17,7 @@ from jean.ports import (
     SessionStore,
     TranscriptStore,
 )
+from jean.session.answer import Answer, read_answer
 from jean.session.progress import describe, status_line
 from jean.session.transcript import LocalTranscripts
 
@@ -54,58 +54,13 @@ RATE_LIMIT_EVENT_CLASS_NAME = "RateLimitEvent"
 # operator looking for capacity they already have.
 RATE_LIMIT_STATUSES = frozenset({429, 529})
 
-# The `jean_slack` tools by which the agent CHOOSES to say its answer. A turn whose
-# last real step was one of them has already spoken, so `_deliver` stays out of the
-# way and the final message is not sent as well. Work done AFTER speaking means what
-# was said was an ack or a plan, not the answer -- see `_spoke_after`.
-#
-# react/unreact are deliberately absent: an emoji acknowledges, it never answers.
-#
-# request_approval is absent for a subtler reason. It does post a Block Kit card, and
-# it was once listed here on that basis -- but the card is a QUESTION asked mid-turn,
-# and the approved work necessarily happens after it, in the same turn. Because
-# `spoke` latches for the rest of the turn, listing it suppressed the message that
-# said what the approved work actually did: reported in production as an agent that
-# filed a set of Jira tickets after an explicit approval and then never mentioned
-# them, leaving the approver to go and look. A question is not an answer.
-SPEAKING_TOOLS = frozenset(
-    {
-        "mcp__jean_slack__reply",
-        "mcp__jean_slack__edit",
-        "mcp__jean_slack__upload",
-    }
-)
-
-# Calls that tidy up after an answer rather than work towards one, so they do not
-# reopen a turn that has spoken: reply, then react or save a KB page, then "Done."
-# must not post the "Done." as well.
-HOUSEKEEPING_TOOLS = frozenset(
-    {
-        "mcp__jean_slack__react",
-        "mcp__jean_slack__unreact",
-        "mcp__jean_kb__kb_write",
-    }
-)
+# The tool through which the CLI collects the turn's answer (see answer.py). Not work, so
+# it never shows up as a step in the progress line.
+_ANSWER_TOOL = "StructuredOutput"
 
 # Posted mid-turn when a turn outruns `slow_turn_seconds`. Deliberately vague about
 # what is happening: jean cannot see inside the model's reasoning, and inventing a
 # progress claim it cannot substantiate would be worse than saying nothing precise.
-# A final reply that is exactly this posts nothing. For scheduled jobs whose
-# output lives elsewhere (a KB digest writes Docs); people never see the word.
-SILENT_REPLY = "NO_REPLY"
-
-# Sent once when a turn's final message stops where a list should start. Models do end
-# a turn on "Questions before I start:" with nothing after it, and the thread then waits
-# on questions nobody was asked. It asks for the whole message because none of it has
-# been posted yet.
-UNFINISHED_NUDGE = (
-    "[automatic check, not from a person] Your last message ended at a colon, so whatever "
-    "was meant to follow it is missing. It has not been posted. Write the whole message "
-    "again with that part included. If the missing part was a question you can answer by "
-    "reading or checking something, do that now instead of asking."
-)
-_EMOJI_AT_END = re.compile(r":[a-z0-9_+'-]+:$", re.IGNORECASE)
-
 SLOW_TURN_NOTICE = "_on it \u2014 this one's taking a while, still working._"
 
 # Said instead of SLOW_TURN_NOTICE when the turn is parked on the approval gate.
@@ -124,27 +79,6 @@ MUTE_TURN_NOTICE = (
     "I finished working on that but produced no reply -- nothing to show for it. "
     "Worth asking again, and worth a look at my logs if it keeps happening."
 )
-
-
-# Extensions the document skills actually produce. Deliberately narrow: an
-# investigation names paths constantly (`/etc/hosts`, `values.yaml`, a .jsonl), and a
-# broad match would append a spurious footnote to almost every answer.
-_DELIVERABLE_SUFFIXES = (".docx", ".xlsx", ".pptx", ".pdf", ".csv")
-_FILENAME_RE = re.compile(
-    r"[\w.\-]+(?:" + "|".join(re.escape(x) for x in _DELIVERABLE_SUFFIXES) + r")\b"
-)
-
-
-def _named_document(text: str) -> str | None:
-    """The first deliverable-looking filename in `text`, if any.
-
-    Used only to warn that a file was described but never uploaded -- automatic
-    delivery carries text, never an attachment. Matching is on the extension, not
-    on phrasing, because "here is X", "attached", "I built X" and silence-then-a-
-    filename are all the same mistake.
-    """
-    m = _FILENAME_RE.search(text)
-    return m.group(0) if m else None
 
 
 def _blocks_of(msg: object) -> list:
@@ -170,23 +104,6 @@ def _tool_calls(msg: object) -> list[tuple[str, dict]]:
     return calls
 
 
-def _called_a_speaking_tool(msg: object) -> bool:
-    return any(getattr(b, "name", None) in SPEAKING_TOOLS for b in _blocks_of(msg))
-
-
-def _spoke_after(spoke: bool, msg: object) -> bool:
-    """Whether the agent's answer is already in the thread once `msg` has run.
-
-    Not a latch. An agent that replies "on it", investigates, and ends on its findings
-    has not answered with the "on it": latching there dropped the findings, and the
-    agent went on to refer to a message nobody could see.
-    """
-    if _called_a_speaking_tool(msg):
-        return True
-    worked = any(name not in HOUSEKEEPING_TOOLS for name, _ in _tool_calls(msg))
-    return spoke and not worked
-
-
 def _text_of(msg: object) -> str | None:
     """The message's text blocks joined, or None if it carried no usable text.
 
@@ -199,12 +116,6 @@ def _text_of(msg: object) -> str | None:
         if isinstance(t := getattr(b, "text", None), str) and t.strip()
     ]
     return "\n\n".join(parts) or None
-
-
-def _is_unfinished(text: str | None) -> bool:
-    """Whether a final message promises something after it that is not there."""
-    ending = (text or "").rstrip().rstrip("*_ ")
-    return ending.endswith(":") and not _EMOJI_AT_END.search(ending)
 
 
 class JeanSession:
@@ -287,7 +198,7 @@ class JeanSession:
         # completion log. Initialized here so they exist before the first turn.
         self._rounds = 0
         self._tools = 0
-        self._spoke = False
+        self._status: str | None = None
 
     @property
     def busy(self) -> bool:
@@ -435,7 +346,7 @@ class JeanSession:
 
         Waiting for the count to merely RISE does not fix that, because a turn is not
         one `assistant` record. A real jean turn is a TOOL turn -- persona/identity.py
-        mandates that every visible reply goes out through `mcp__jean_slack__reply` --
+        makes the agent end every turn through the answer tool --
         and the CLI writes an `assistant` record per assistant message: thinking, each
         tool_use, then the final text. It flushes the early ones MID-TURN, so by the
         time we get here the count is already above any baseline, satisfied by a
@@ -555,75 +466,36 @@ class JeanSession:
                 "failed to archive transcript for %s/%s", self._channel, self._thread_ts
             )
 
-    async def _deliver(self, final_text: str | None) -> str:
-        """Post the turn's final assistant message as the reply.
+    async def _deliver(self, answer: Answer | None, last_text: str | None) -> str:
+        """Post the turn's answer. Returns the turn outcome, for the metrics label.
 
-        Returns the turn outcome it produced, for the metrics label: "ok" when a
-        real answer went out, "notice" when there was nothing to say and the
-        thread got MUTE_TURN_NOTICE instead, "undelivered" when the post itself
-        failed and the thread is silent. run_turn owns the label; this method is
-        simply the only place that knows which of the three happened.
-
-        This is the NORMAL path, not a rescue. Models end a turn treating their
-        final message as the answer -- that is the overwhelming prior, and it held
-        at every effort level tried -- so jean delivers it instead of insisting on a
-        tool call it cannot guarantee. The result is byte-identical either way: this
-        and `mcp__jean_slack__reply` both go through `chat.reply`, so the same
-        markdown-block rendering applies. Only called when the agent did
-        NOT speak for itself, so it never double-posts.
-
-        Not best-effort: unlike a status or a reaction this IS the answer, so a
-        failure is logged as an error rather than swallowed. Logged at INFO because
-        which path delivered the answer is worth knowing and is not a defect; the
-        turn log's `spoke=` field is the same signal in aggregate.
+        This is the only way an answer reaches the thread. Without an answer form (the
+        model ran out of attempts, or the API cut the turn short) the last thing it wrote
+        is posted rather than nothing, and it counts as a "notice", not as "ok".
         """
-        if final_text is not None and final_text.strip() == SILENT_REPLY:
-            # The agent chose to say nothing (a scheduled job with nothing for
-            # people to read). Honour it: no message, and no "empty turn" notice.
-            logger.info("turn on %s/%s ended silently", self._channel, self._thread_ts)
-            return "silent"
-        if final_text is None:
-            logger.warning(
-                "turn on %s/%s produced neither a jean_slack call nor any text; posting a "
-                "notice so the thread is not left silent",
-                self._channel,
-                self._thread_ts,
-            )
-            text = MUTE_TURN_NOTICE
-            outcome = "notice"
+        if answer is not None:
+            self._status = answer.status
+            if answer.status == "silent":
+                logger.info("turn on %s/%s ended silently", self._channel, self._thread_ts)
+                return "silent"
+            text, outcome = answer.text, "ok"
         else:
-            outcome = "ok"
-            logger.info(
-                "delivered the final assistant message for %s/%s (%d chars)",
+            logger.warning(
+                "turn on %s/%s ended without an answer; posting %s",
                 self._channel,
                 self._thread_ts,
-                len(final_text),
+                "the last thing the agent wrote" if last_text else "a notice",
             )
-            text = final_text
-            named = _named_document(final_text)
-            if named:
-                # The one thing automatic delivery cannot do. Prose describing a file
-                # that never arrived sends the reader hunting for an attachment, so
-                # say it plainly rather than leaving them to notice.
-                logger.warning(
-                    "turn on %s/%s named a file (%s) but never called upload; the thread "
-                    "gets the text without the attachment",
-                    self._channel,
-                    self._thread_ts,
-                    named,
-                )
-                text = f"{final_text}\n\n_(I named `{named}` above but did not attach it — ask and I'll upload it.)_"
-
+            text, outcome = last_text or MUTE_TURN_NOTICE, "notice"
         try:
             await self._chat.reply(self._channel, self._thread_ts, text)
         except Exception:
+            # Not best-effort: unlike a status or a reaction this IS the answer.
             logger.exception(
                 "could not deliver the reply for %s/%s -- this turn is silent",
                 self._channel,
                 self._thread_ts,
             )
-            # Beats "notice": if even the notice failed to post, the thread has
-            # nothing in it, which is the worse fact about this turn.
             return "undelivered"
         return outcome
 
@@ -683,7 +555,7 @@ class JeanSession:
         self._progress_ts: str | None = None
         self._rounds = 0
         self._tools = 0
-        self._spoke = False
+        self._status: str | None = None
         # Resolved as the turn goes; read by the `finally` block, which is the one
         # place guaranteed to run whether the turn succeeded, was cancelled, or
         # raised. "error" is the honest default: if nothing below reassigns it, the
@@ -742,9 +614,8 @@ class JeanSession:
                 else 0
             )
             assistant_msgs = 0
-            spoke = False  # is the answer already in the thread? (see _spoke_after)
-            said_anything = False  # did this turn post anything at all, even an ack?
-            final_text: str | None = None
+            answer: Answer | None = None
+            last_text: str | None = None  # only if the turn ends without an answer
             if self._kb_hint is not None and trigger == "human":
                 with contextlib.suppress(Exception):
                     hint = await self._kb_hint(text)
@@ -753,105 +624,69 @@ class JeanSession:
             if getattr(self, "_needs_history", False):
                 self._needs_history = False
                 text = await self._with_thread_history(text)
-            prompt, nudged = text, False
-            while True:
-                await self._client.query(prompt)
-                async for msg in self._client.receive_response():
-                    # The SDK streams one AssistantMessage per `assistant` record the CLI
-                    # writes -- so counting them here tells _settle EXACTLY how many records
-                    # this turn still owes the .jsonl, instead of guessing. Matched by class
-                    # NAME rather than isinstance: session/ is domain code and must not
-                    # import claude_agent_sdk (CLAUDE.md's layering rule) -- the SDK reaches
-                    # this class only as an injected client_factory, and its messages are
-                    # duck-typed exactly like `session_id` is just below. See
-                    # ASSISTANT_MESSAGE_CLASS_NAME for what pins this string against the
-                    # real SDK class, and _settle's `count_reliable` for what happens at
-                    # runtime if it ever drifts.
-                    if type(msg).__name__ == ASSISTANT_MESSAGE_CLASS_NAME:
-                        assistant_msgs += 1
-                        self._rounds = assistant_msgs
-                        self._tools += sum(
-                            1 for b in _blocks_of(msg) if getattr(b, "name", None) is not None
+            await self._client.query(text)
+            async for msg in self._client.receive_response():
+                # The SDK streams one AssistantMessage per `assistant` record the CLI
+                # writes -- so counting them here tells _settle EXACTLY how many records
+                # this turn still owes the .jsonl, instead of guessing. Matched by class
+                # NAME rather than isinstance: session/ is domain code and must not
+                # import claude_agent_sdk (CLAUDE.md's layering rule) -- the SDK reaches
+                # this class only as an injected client_factory, and its messages are
+                # duck-typed exactly like `session_id` is just below. See
+                # ASSISTANT_MESSAGE_CLASS_NAME for what pins this string against the
+                # real SDK class, and _settle's `count_reliable` for what happens at
+                # runtime if it ever drifts.
+                if type(msg).__name__ == ASSISTANT_MESSAGE_CLASS_NAME:
+                    assistant_msgs += 1
+                    self._rounds = assistant_msgs
+                    self._tools += sum(
+                        1 for b in _blocks_of(msg) if getattr(b, "name", None) is not None
+                    )
+                    await self._show_progress(msg)
+                    last_text = _text_of(msg) or last_text
+                elif type(msg).__name__ == RESULT_MESSAGE_CLASS_NAME:
+                    # What the turn cost, and how it failed if it did. Read here
+                    # rather than after the loop because the SDK hands it to us
+                    # exactly once, on the way past.
+                    answer = read_answer(getattr(msg, "structured_output", None))
+                    usage = getattr(msg, "usage", None)
+                    cost_usd = getattr(msg, "total_cost_usd", None)
+                    if getattr(msg, "is_error", False):
+                        status = getattr(msg, "api_error_status", None)
+                        if status in RATE_LIMIT_STATUSES:
+                            rate_limited = True
+                elif type(msg).__name__ == RATE_LIMIT_EVENT_CLASS_NAME:
+                    info = getattr(msg, "rate_limit_info", None)
+                    if info is not None:
+                        self._metrics.rate_limit(
+                            # `rate_limit_type` is optional in the SDK, and a None
+                            # label value is rejected by the client library -- which
+                            # would raise here, on the turn's happy path, to report
+                            # a metric. "unknown" keeps the reading.
+                            window=getattr(info, "rate_limit_type", None) or "unknown",
+                            utilization=getattr(info, "utilization", None),
+                            resets_at=getattr(info, "resets_at", None),
                         )
-                        spoke = _spoke_after(spoke, msg)
-                        self._spoke = spoke
-                        if _called_a_speaking_tool(msg):
-                            said_anything = True
-                        await self._show_progress(msg)
-                        text = _text_of(msg)
-                        if text:
-                            # Keep only the latest: earlier text is the model narrating
-                            # between tool calls, and posting the running commentary would
-                            # dump its working thread on the user. The last message is the
-                            # answer.
-                            final_text = text
-                        if spoke:
-                            # Text up to here belongs to what was just said; only text
-                            # written after later work can be a separate answer.
-                            final_text = None
-                    elif type(msg).__name__ == RESULT_MESSAGE_CLASS_NAME:
-                        # What the turn cost, and how it failed if it did. Read here
-                        # rather than after the loop because the SDK hands it to us
-                        # exactly once, on the way past.
-                        usage = getattr(msg, "usage", None)
-                        cost_usd = getattr(msg, "total_cost_usd", None)
-                        if getattr(msg, "is_error", False):
-                            status = getattr(msg, "api_error_status", None)
-                            if status in RATE_LIMIT_STATUSES:
-                                rate_limited = True
-                    elif type(msg).__name__ == RATE_LIMIT_EVENT_CLASS_NAME:
-                        info = getattr(msg, "rate_limit_info", None)
-                        if info is not None:
-                            self._metrics.rate_limit(
-                                # `rate_limit_type` is optional in the SDK, and a None
-                                # label value is rejected by the client library -- which
-                                # would raise here, on the turn's happy path, to report
-                                # a metric. "unknown" keeps the reading.
-                                window=getattr(info, "rate_limit_type", None) or "unknown",
-                                utilization=getattr(info, "utilization", None),
-                                resets_at=getattr(info, "resets_at", None),
-                            )
-                    got = getattr(msg, "session_id", None)
-                    if got:
-                        sid = got
-                        self._live_sid = sid  # now we can name the file the CLI is writing
-                        await self._store.upsert_session(
-                            self._channel, self._thread_ts, sdk_session_id=sid
-                        )
-
-                if nudged or spoke or rate_limited or not _is_unfinished(final_text):
-                    break
-                logger.info(
-                    "final message for %s/%s stops at a colon; asking for the rest",
-                    self._channel,
-                    self._thread_ts,
-                )
-                # Each query ends in its own result, so count this one before the next.
-                self._metrics.tokens(trigger=trigger, usage=usage, cost_usd=cost_usd)
-                usage, cost_usd = None, None
-                prompt, nudged = UNFINISHED_NUDGE, True
+                got = getattr(msg, "session_id", None)
+                if got:
+                    sid = got
+                    self._live_sid = sid  # now we can name the file the CLI is writing
+                    await self._store.upsert_session(
+                        self._channel, self._thread_ts, sdk_session_id=sid
+                    )
 
             if heads_up is not None:
                 heads_up.cancel()  # the answer is next; "still working" would land after it
 
-            # Only when the stream was intelligible. Zero AssistantMessages means the
-            # structural class-name match found nothing (see ASSISTANT_MESSAGE_CLASS_NAME
-            # -- most likely an SDK rename), and in that state jean cannot see tool calls
-            # either: `spoke` would be False on every turn and this would append the
-            # notice to every real reply. Staying quiet is the safe read of "I could not
-            # tell"; `_settle`'s count_reliable warning already reports the same fault.
-            if spoke or (said_anything and final_text is None):
-                # The agent said it itself, through a jean_slack tool -- or said
-                # something and then added nothing, which is not an empty turn.
-                outcome = "ok"
-            elif assistant_msgs:
-                outcome = await self._deliver(final_text)
-            else:
-                # Zero AssistantMessages -- jean deliberately stays quiet here (see
-                # above), so nothing reached the thread at all. From the human's side
-                # that is indistinguishable from a failed post, and it is counted as
-                # one: the answer is missing either way.
+            if answer is not None and answer.status == "silent" and trigger == "human":
+                answer = None  # someone is waiting; only a schedule may end quietly
+            if answer is None and not assistant_msgs:
+                # Zero AssistantMessages and no answer: nothing reached the thread at all,
+                # and there is nothing to send. Most likely an SDK rename (see
+                # ASSISTANT_MESSAGE_CLASS_NAME); `_settle` warns about the same fault.
                 outcome = "undelivered"
+            else:
+                outcome = await self._deliver(answer, last_text)
 
             # Precedence, most user-visible failure first (see the design doc):
             # `undelivered` outranks `rate_limited`, because an empty thread is a
@@ -947,18 +782,16 @@ class JeanSession:
             # transcript or query sessions.turn_seq -- and `ps` on the CLI child is
             # actively misleading, because jean keeps it alive for the whole idle
             # window after the turn, so its elapsed time is session age, not turn
-            # duration. `spoke=False` means the agent did not call a jean_slack tool
-            # and `_deliver` sent its final message instead -- the normal path, not a
-            # fault; it is logged because it is also when `upload` cannot have run.
+            # duration. `answer=None` means the turn ended without one (see _deliver).
             elapsed = time.monotonic() - started
             logger.info(
-                "turn done %s/%s secs=%.1f rounds=%d tools=%d spoke=%s outcome=%s",
+                "turn done %s/%s secs=%.1f rounds=%d tools=%d answer=%s outcome=%s",
                 self._channel,
                 self._thread_ts,
                 elapsed,
                 self._rounds,
                 self._tools,
-                self._spoke,
+                self._status,
                 outcome,
             )
             # The same facts as the log line, in a shape Prometheus can aggregate.
@@ -974,11 +807,10 @@ class JeanSession:
 
     async def _show_progress(self, msg: object) -> None:
         """Rewrite the thread's status line ("<Agent> is working · step N: ...") as
-        each tool call starts, so a long turn shows what it is doing instead of a
-        spinner. Speaking tools are skipped: the human already sees those. At most
+        each tool call starts, so a long turn shows what it is doing instead of a spinner. At most
         one update per second -- a burst of parallel calls shows its last one.
         Best-effort like every status update (set_status swallows failures)."""
-        calls = [(n, i) for n, i in _tool_calls(msg) if n not in SPEAKING_TOOLS]
+        calls = [(n, i) for n, i in _tool_calls(msg) if n != _ANSWER_TOOL]
         if not calls:
             return
         now = time.monotonic()

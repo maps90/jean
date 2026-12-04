@@ -109,7 +109,7 @@ def test_tool_names_are_namespaced_for_allowed_tools():
     _server, tool_names, tools = build_slack_mcp(chat, gate, channel="C1", thread_ts="111.0")
     names = {t.name for t in tools}
     assert names == {
-        "reply",
+        "progress",
         "edit",
         "upload",
         "react",
@@ -124,11 +124,11 @@ def test_tool_names_are_namespaced_for_allowed_tools():
     assert set(tool_names) == {f"mcp__jean_slack__{n}" for n in names}
 
 
-async def test_reply_tool_calls_chat_with_bound_channel_and_thread():
+async def test_progress_tool_calls_chat_with_bound_channel_and_thread():
     chat = FakeChat()
     gate = _make_gate(True)
     _server, _names, tools = build_slack_mcp(chat, gate, channel="C9", thread_ts="222.0")
-    reply_tool = next(t for t in tools if t.name == "reply")
+    reply_tool = next(t for t in tools if t.name == "progress")
 
     result = await reply_tool.handler({"text": "hello there"})
 
@@ -203,8 +203,8 @@ async def test_two_sessions_reply_to_their_own_thread_no_shared_routing():
     _sa, _na, tools_a = build_slack_mcp(chat, gate, channel="C-A", thread_ts="111.0")
     _sb, _nb, tools_b = build_slack_mcp(chat, gate, channel="C-B", thread_ts="222.0")
 
-    reply_a = next(t for t in tools_a if t.name == "reply")
-    reply_b = next(t for t in tools_b if t.name == "reply")
+    reply_a = next(t for t in tools_a if t.name == "progress")
+    reply_b = next(t for t in tools_b if t.name == "progress")
 
     # B starts a turn and replies, then A (the slow turn) finally replies.
     await reply_b.handler({"text": "for B"})
@@ -336,3 +336,13 @@ async def test_upload_only_takes_the_agents_own_files(tmp_path):
 
     await upload.handler({"filename": "chart.png", "path": "chart.png"})  # relative to its cwd
     assert chat.uploads[0]["path"] == b"png"
+
+
+async def test_a_progress_note_too_long_to_be_one_is_refused():
+    """The second way to answer was where answers got lost. This keeps it closed."""
+    chat = FakeChat()
+    _s, _n, tools = build_slack_mcp(chat, _make_gate(True), channel="C1", thread_ts="1.0")
+    progress = next(t for t in tools if t.name == "progress")
+
+    assert (await progress.handler({"text": "x" * 401}))["is_error"] is True
+    assert chat.replies == []

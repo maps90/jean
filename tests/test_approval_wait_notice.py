@@ -29,8 +29,11 @@ class AssistantMessage:
 
 
 @dataclass
-class FakeResultMessage:
+class ResultMessage:
     session_id: str
+    structured_output: object = field(
+        default_factory=lambda: {"answer": {"status": "done", "message": "ANSWER"}}
+    )
 
 
 class FakeChat:
@@ -41,7 +44,8 @@ class FakeChat:
         pass
 
     async def reply(self, channel, thread_ts, text):
-        self.replies.append(text)
+        if text != "ANSWER":
+            self.replies.append(text)
         return "999.0"
 
     async def edit(self, *a, **k):
@@ -50,8 +54,8 @@ class FakeChat:
 
 def _session(chat, *, delay: float, pending: bool, slow: float):
     stream = [
-        AssistantMessage([ToolUseBlock(name="mcp__jean_slack__reply")]),
-        FakeResultMessage("s1"),
+        AssistantMessage([ToolUseBlock(name="StructuredOutput")]),
+        ResultMessage("s1"),
     ]
 
     class _Client:
@@ -149,7 +153,7 @@ async def test_no_pending_hook_defaults_to_working(tmp_path):
 
         async def receive_response(self):
             await asyncio.sleep(0.12)
-            yield FakeResultMessage("s1")
+            yield ResultMessage("s1")
 
     await JeanSession(
         "C1",

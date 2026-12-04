@@ -134,6 +134,9 @@ permission it did not need. `evals/` can: real session code, real model, fake Sl
 
 - `uv run python -m evals.run --runs 3` (about 5 minutes, uses your Claude login). Add
   `--only <name> --show` to read the threads.
+- The agent under test runs as you, on your machine. `evals/harness.py` lets it use only the
+  scenario's fake tools and its own temporary folder (`is_allowed`, pinned by
+  `tests/test_eval_isolation.py`). Never widen that to make a scenario work; add a fake tool.
 - Run it before a release, and for any change to the prompt, the way answers are delivered, or
   the approval rules. Put the result table in the PR.
 - **A misbehaving agent gets a scenario before it gets a fix.** Watch it fail, then fix the

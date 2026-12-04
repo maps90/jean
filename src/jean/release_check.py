@@ -55,6 +55,9 @@ READS: dict[str, tuple[str, dict[str, Any]]] = {
 # jean's own tools. They post to a list in memory, not to Slack.
 OWN_TOOLS = ("progress", "edit", "react", "unreact", "upload", "request_approval")
 
+_REFUSAL = re.compile(
+    r"security_exception|unauthori[sz]ed|forbidden|\b40[13]\b|permission denied", re.I
+)
 _CREDENTIAL_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL)$")
 
 
@@ -92,6 +95,16 @@ class Report:
     def check(self, name: str, ok: bool, detail: str = "") -> None:
         self.failed += not ok
         self.say(f"{'ok  ' if ok else 'FAIL'}  {name}" + (f": {detail}" if detail else ""))
+
+
+def refusal_in(result: Mapping[str, Any]) -> str | None:
+    """Why a tool call did not work. Some servers return a refusal as an ordinary answer, so
+    the flag alone says "fine" about an API key with no rights."""
+    text = " ".join(str(part.get("text", "")) for part in result.get("content") or [])
+    match = _REFUSAL.search(text[:2000])
+    if match:
+        return " ".join(text[match.start() : match.start() + 160].split())
+    return (text[:160] or "failed") if result.get("is_error") else None
 
 
 def leaks(text: str, secrets: Mapping[str, str]) -> list[str]:
@@ -221,7 +234,8 @@ async def run(*, show: bool) -> int:
             if read is None or not client.tools:
                 continue
             result = await client.call(*read)
-            report.check(f"{client.name} answers {read[0]}", not result.get("is_error"))
+            refused = refusal_in(result)
+            report.check(f"{client.name} answers {read[0]}", refused is None, refused or "")
 
         # As the manager: a persona may take requests only from people it names, and an agent
         # that turns a stranger away is working as intended.

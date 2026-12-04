@@ -13,6 +13,7 @@ from jean.release_check import (
     leaks,
     main,
     read_for,
+    refusal_in,
 )
 
 
@@ -65,3 +66,12 @@ def test_list_shows_every_read(capsys, monkeypatch):
 def test_nothing_it_prints_contains_a_credential(capsys):
     Report({"A_TOKEN": "0123456789abcdef"}).check("x", False, "boom: 0123456789abcdef")
     assert capsys.readouterr().out == "FAIL  x: boom: <A_TOKEN>\n"
+
+
+def test_a_refusal_dressed_up_as_an_answer_is_a_failure():
+    said = {
+        "content": [{"type": "text", "text": "Error: security_exception: action is unauthorized"}]
+    }
+    assert refusal_in(said) == "security_exception: action is unauthorized"
+    assert refusal_in({"content": [{"type": "text", "text": "40 namespaces"}]}) is None
+    assert refusal_in({"content": [], "is_error": True}) == "failed"

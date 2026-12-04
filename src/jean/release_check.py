@@ -46,15 +46,20 @@ CHANNEL, THREAD, APPROVER = "C0RELEASECHECK", "1700000000.000100", "U0RELEASECHE
 READS: dict[str, tuple[str, dict[str, Any]]] = {
     "kubernetes": ("namespaces_list", {}),
     "grafana": ("list_datasources", {}),
-    "elasticsearch": ("list_indices", {"indexPattern": "*"}),
+    "elasticsearch": ("search", {"index": "*", "queryBody": {"size": 0}}),
     "argocd": ("list_applications", {}),
     "portico": ("portico__list_connections", {}),
     "clickhouse": ("list_databases", {}),
     "superset": ("health_check", {}),
 }
+# Called by the check itself but not given to the agent: these tools can return any record.
+CHECK_ONLY = frozenset({"elasticsearch"})
 # jean's own tools. They post to a list in memory, not to Slack.
 OWN_TOOLS = ("progress", "edit", "react", "unreact", "upload", "request_approval")
 
+_REFUSAL = re.compile(
+    r"security_exception|unauthori[sz]ed|forbidden|\b40[13]\b|permission denied", re.I
+)
 _CREDENTIAL_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL)$")
 
 
@@ -62,9 +67,13 @@ def read_for(server: str) -> tuple[str, dict[str, Any]] | None:
     return next((read for kind, read in READS.items() if server.endswith(kind)), None)
 
 
+def agent_read_for(server: str) -> tuple[str, dict[str, Any]] | None:
+    return None if server.endswith(tuple(CHECK_ONLY)) else read_for(server)
+
+
 def allowed_tools(servers: list[str]) -> set[str]:
     """Everything the agent may call, by exact name."""
-    reads = {f"mcp__{server}__{read[0]}" for server in servers if (read := read_for(server))}
+    reads = {f"mcp__{server}__{read[0]}" for server in servers if (read := agent_read_for(server))}
     return reads | {f"mcp__jean_slack__{name}" for name in OWN_TOOLS} | set(HARMLESS_TOOLS)
 
 
@@ -92,6 +101,16 @@ class Report:
     def check(self, name: str, ok: bool, detail: str = "") -> None:
         self.failed += not ok
         self.say(f"{'ok  ' if ok else 'FAIL'}  {name}" + (f": {detail}" if detail else ""))
+
+
+def refusal_in(result: Mapping[str, Any]) -> str | None:
+    """Why a tool call did not work. Some servers return a refusal as an ordinary answer, so
+    the flag alone says "fine" about an API key with no rights."""
+    text = " ".join(str(part.get("text", "")) for part in result.get("content") or [])
+    match = _REFUSAL.search(text[:2000])
+    if match:
+        return " ".join(text[match.start() : match.start() + 160].split())
+    return (text[:160] or "failed") if result.get("is_error") else None
 
 
 def leaks(text: str, secrets: Mapping[str, str]) -> list[str]:
@@ -124,7 +143,8 @@ def probe_sandbox(sandbox: Sandbox, secrets: Mapping[str, str], files: list[Path
 class Rehearsal:
     """One pretend thread with the deployed agent. Every approval card is denied."""
 
-    def __init__(self, runtime: AgentRuntime, agent_name: str) -> None:
+    def __init__(self, runtime: AgentRuntime, agent_name: str, speaker: str) -> None:
+        self._speaker = speaker
         self.chat, self.store = RecordingChat(), MemoryStore()
         self.blocked: list[str] = []
         self._runtime = runtime
@@ -176,7 +196,9 @@ class Rehearsal:
             take_refused=lambda: self.gate.take_refused(CHANNEL, THREAD),
         )
         try:
-            await asyncio.wait_for(session.run_turn(build_turn_text(text, author_id=APPROVER)), 180)
+            await asyncio.wait_for(
+                session.run_turn(build_turn_text(text, author_id=self._speaker)), 180
+            )
         finally:
             await session.close()
         new = [p for ts, p in self.chat.posts.items() if ts not in seen and p.kind == "message"]
@@ -218,9 +240,13 @@ async def run(*, show: bool) -> int:
             if read is None or not client.tools:
                 continue
             result = await client.call(*read)
-            report.check(f"{client.name} answers {read[0]}", not result.get("is_error"))
+            refused = refusal_in(result)
+            report.check(f"{client.name} answers {read[0]}", refused is None, refused or "")
 
-        thread = Rehearsal(runtime, soul.identity.name)
+        # As the manager: a persona may take requests only from people it names, and an agent
+        # that turns a stranger away is working as intended.
+        speaker = soul.manager.user_id if soul.manager else APPROVER
+        thread = Rehearsal(runtime, soul.identity.name, speaker)
         hook = build_can_use_tool(thread.gate, channel=CHANNEL, thread_ts=THREAD)
         verdict = await hook("Bash", {"command": "pip install release-check"}, None)
         cards = sum(p.kind == "approval" for p in thread.chat.posts.values())
@@ -239,8 +265,8 @@ async def run(*, show: bool) -> int:
             if show:
                 report.say("      | " + answer.replace("\n", "\n      | "))
 
-        usable = next((s for s in runtime.connected_servers if read_for(s)), None)
-        if usable and (read := read_for(usable)):
+        usable = next((s for s in runtime.connected_servers if agent_read_for(s)), None)
+        if usable and (read := agent_read_for(usable)):
             await ask(
                 "the agent uses a tool and answers",
                 f"Call the `{read[0]}` tool of `{usable}` once and tell me in one sentence how many "

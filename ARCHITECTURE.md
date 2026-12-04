@@ -82,6 +82,9 @@ Slack (Socket Mode)  ── load-balances events across all connected workers �
 | `sandbox/files.py` | Symlink-safe reads and writes by jean on paths the agent controls |
 | `usage.py` | The `claude_usage` tool: subscription limits, read by jean so the agent needs no token |
 | `plugins/mcp_http.py` | Remote MCP servers called by jean, so their tokens never reach the CLI |
+| `runtime.py` | Builds the agent (plugins, MCP servers, per-thread options) for the server and for `release_check` |
+| `release_check.py` | Run in a pod after a rollout: sandbox, MCP servers, approvals, and a pretend thread with the real agent |
+| `rehearsal.py` | Deny-by-default guard and in-memory Slack, shared by `release_check` and `evals/` |
 | `shutdown.py` | On SIGTERM: stop intake, settle approvals, let turns finish, tell the threads that were cut off |
 | `slack/message_text.py` | What a person sees in a Slack message (text, blocks, attachments) as plain text |
 | `gateway/engagement.py` | Pure engagement decision (mention / disengage / DM / reply) |

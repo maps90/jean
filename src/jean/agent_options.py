@@ -13,7 +13,7 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import PermissionRuleValue
 
 from jean.approval.policy import deny_reason, summarize
-from jean.approval.risk import DENY_MESSAGE, Risk, classify_risk, is_critical
+from jean.approval.risk import Risk, classify_risk, deny_message, is_critical
 from jean.config import Settings
 from jean.persona.identity import DEFAULT_AGENT_NAME, compose_system_prompt
 from jean.ports import ApprovalDecision, ResolvedPlugin
@@ -71,7 +71,7 @@ def build_can_use_tool(gate: _Gate, *, channel: str, thread_ts: str) -> CanUseTo
             return PermissionResultAllow()
         if risk is Risk.DENY:
             logger.info("hard-denied: %s in %s/%s", tool_name, channel, thread_ts)
-            return PermissionResultDeny(message=DENY_MESSAGE, interrupt=False)
+            return PermissionResultDeny(message=deny_message(tool_name), interrupt=False)
 
         # RISKY -> a human decides, unless an approver already granted this
         # thread's work and the call is not security-critical (risk.is_critical).

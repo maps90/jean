@@ -127,6 +127,18 @@ default_headers={"anthropic-beta": "oauth-2025-04-20"})` or the API returns 401.
 - `pytest` + `pytest-asyncio` (`asyncio_mode = "auto"` — no `@pytest.mark.asyncio` needed).
 - Test output must be pristine — no stray warnings.
 
+## Behaviour evals
+
+Unit tests use a fake model, so they cannot show that the agent stopped short or asked for
+permission it did not need. `evals/` can: real session code, real model, fake Slack and tools.
+
+- `uv run python -m evals.run --runs 3` (about 5 minutes, uses your Claude login). Add
+  `--only <name> --show` to read the threads.
+- Run it before a release, and for any change to the prompt, the way answers are delivered, or
+  the approval rules. Put the result table in the PR.
+- **A misbehaving agent gets a scenario before it gets a fix.** Watch it fail, then fix the
+  design that allowed it. Do not add a special case for one bad message.
+
 ## Quality gate & workflow
 
 - Before every commit run **`./scripts/verify.sh`** (ruff check + ruff format-check + pytest).

@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "== ruff check =="
-uv run ruff check src tests
+uv run ruff check src tests evals
 
 echo "== ruff format --check =="
-uv run ruff format --check src tests
+uv run ruff format --check src tests evals
 
 echo "== pytest =="
 uv run pytest -q

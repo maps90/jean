@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # Cancel superseded runs on the same branch/PR; keep main runs intact.
 concurrency:
@@ -41,9 +42,9 @@ jobs:
       - name: Sync dependencies
         run: uv sync
       - name: Lint
-        run: uv run ruff check src tests
+        run: uv run ruff check src tests evals
       - name: Format check
-        run: uv run ruff format --check src tests
+        run: uv run ruff format --check src tests evals
       - name: Tests
         run: uv run pytest -q
 

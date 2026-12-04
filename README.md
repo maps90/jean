@@ -105,6 +105,18 @@ MCP gateway that serves `gdrive__*`/`gdocs__*` tools. `kb_write` runs without
 approval because it can only create or replace Docs in that one folder; the folder
 comes from config, never from the model.
 
+### After a rollout
+
+```bash
+kubectl exec deploy/<agent> -- python -m jean.release_check
+```
+
+It checks the sandbox, every MCP server, the approval card and a short pretend thread with the
+real agent, and exits 1 if anything fails. Nothing is posted to Slack and every approval is
+denied. The agent may use only the read-only tools printed by `--list`. It takes a few minutes
+and uses some of the agent's Claude quota. It does not test Slack, so also ask the agent one
+real question there.
+
 ### What the agent can reach
 
 jean holds the Slack, database and MCP credentials. The agent reads untrusted text

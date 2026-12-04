@@ -9,32 +9,22 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from aiohttp import web
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+from claude_agent_sdk import ClaudeSDKClient
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
 
-from jean.agent_options import build_agent_options, build_can_use_tool
 from jean.approval.gate import ApprovalGate
 from jean.config import Settings
 from jean.db.postgres import PostgresStore
 from jean.gateway.app import Gateway, register
 from jean.gateway.authorship import BotFilter
 from jean.health import ErrorOnlyAccessLogger, make_health_app
-from jean.kb.gateway import http_gateway
-from jean.kb.hints import kb_hint
-from jean.kb.mcp import build_kb_mcp
-from jean.kb.store import DriveKnowledgeBase
 from jean.maintenance.cleanup import CleanupScheduler
 from jean.metrics.prometheus import PrometheusMetrics
 from jean.persona.extract import load_soul_data
 from jean.persona.identity import load_identity
 from jean.persona.model import SoulData
-from jean.plugins.git_resolver import GitMarketplaceResolver
-from jean.plugins.manifest import load_mcp_config, load_plugin_manifest
-from jean.plugins.mcp_client import start_clients
-from jean.plugins.mcp_config import remote_servers, stdio_servers, take_over_plugin_mcp
-from jean.plugins.mcp_http import keep_fresh, split_remote
-from jean.plugins.mcp_proxy import build_proxy_servers
+from jean.plugins.mcp_http import keep_fresh
 from jean.ports import (
     ChatSurface,
     MaintenanceStore,
@@ -42,21 +32,16 @@ from jean.ports import (
     SessionStore,
     TranscriptStore,
 )
-from jean.sandbox.policy import agent_dirs, build_sandbox, workspaces
-from jean.schedule.mcp import build_schedule_mcp
+from jean.runtime import AgentRuntime, OptionsFactory
+from jean.sandbox.policy import build_sandbox
 from jean.schedule.runner import ScheduleRunner
 from jean.session.manager import SessionManager
 from jean.session.session import JeanSession
 from jean.session.transcript import LocalTranscripts
 from jean.shutdown import drain
 from jean.slack.client import SlackSurface
-from jean.slack.mcp import build_slack_mcp
-from jean.usage import build_usage_mcp
 
 logger = logging.getLogger("jean.server")
-
-# What JeanSession calls to build a client's options: (resume, permission_mode).
-OptionsFactory = Callable[[str | None, str | None], ClaudeAgentOptions]
 
 
 class _Store(SessionStore, TranscriptStore, MaintenanceStore, Protocol):
@@ -220,12 +205,6 @@ async def run() -> None:
             settings.identity_path,
         )
 
-    extra_mcp = load_mcp_config(settings.mcp_config_path)
-    resolver = GitMarketplaceResolver(
-        token=settings.marketplace_token, cache_dir=settings.marketplace_cache_dir
-    )
-    plugins = await resolver.resolve(load_plugin_manifest(settings.plugins_path))
-
     # One registry per worker, constructed here and injected -- never
     # prometheus_client's module-level default (see metrics/prometheus.py).
     # The `agent` label defaults to db_schema, which is already how two agents
@@ -243,99 +222,20 @@ async def run() -> None:
     await site.start()
     logger.info("jean health server listening on :%d", settings.health_port)
 
-    # Run every stdio MCP server ONCE, here, for the whole worker -- and re-expose
-    # their tools in-process (mcp_proxy) so the CLI never spawns any of its own.
-    #
-    # stdio transport *is* a child process, so a per-session ClaudeSDKClient cannot
-    # share one: the CLI used to fork a full set (kubernetes + grafana +
-    # elasticsearch, ~250 MB) for every Slack thread. Two live threads plus their
-    # CLI children pinned the pod against its 1 GiB limit, and the next thread's
-    # CLI then stalled in memory reclaim and never answered the SDK's `initialize`
-    # -- surfacing as "Control request timeout: initialize". A hang, not a crash:
-    # nothing was OOM-killed, the cgroup was simply full.
-    #
-    # This doubles as the preflight: the CLI never reports whether a server it
-    # spawned came up (its init message calls them all "pending" and carries none
-    # of their tools), so connecting here is what makes a broken server visible in
-    # the log -- and now the connection that proved it works is the one every
-    # thread uses.
-    #
-    # Placement is deliberate: *after* the health server binds, so a slow cold
-    # `npx` cannot stall the liveness probe into killing the pod, and *before*
-    # Slack connects, so no thread starts against a server that is still coming up.
-    mcp_clients = await start_clients(stdio_servers(extra_mcp, plugins))
-    # Read the plugins' http servers BEFORE the takeover renames the files they are
-    # declared in. `remote_servers` can still read a renamed config (_mcp_json looks
-    # for both names), but depending on that would be a trap for the next reader.
-    remote = remote_servers(extra_mcp, plugins)
-    take_over_plugin_mcp(plugins)
-    # Remote servers are called from here too, so their tokens stay in this process.
-    http_clients, legacy_remote = split_remote(remote)
-    await asyncio.gather(*(client.refresh() for client in http_clients))
-    fixed_servers = {**build_proxy_servers(mcp_clients), **legacy_remote}
-    if settings.claude_code_oauth_token and not settings.anthropic_api_key:
-        fixed_servers["jean_usage"], _usage_tool = build_usage_mcp(
-            settings.claude_code_oauth_token, settings.soul_parse_model
-        )
-
-    # One KB server for every session: its tools do not depend on the thread.
-    kb_server, kb_tool_names, kb_lookup = None, None, None
-    if settings.kb_folder_id and settings.kb_gateway_url and settings.kb_gateway_token:
-        kb = DriveKnowledgeBase(
-            http_gateway(settings.kb_gateway_url, settings.kb_gateway_token), settings.kb_folder_id
-        )
-        kb_server, kb_tool_names, _kb_tools = build_kb_mcp(kb)
-        kb_lookup = kb_hint(kb)
-        logger.info("knowledge base: enabled (folder %s)", settings.kb_folder_id)
+    # Placement is deliberate: *after* the health server binds, so a slow cold `npx`
+    # cannot stall the liveness probe into killing the pod, and *before* Slack connects,
+    # so no thread starts against a server that is still coming up.
+    runtime = await AgentRuntime.start(settings, sandbox=sandbox, persona_text=persona_text)
 
     def options_factory_for(channel: str, thread_ts: str) -> OptionsFactory:
-        # Everything the MCP tools and the permission hook need to know which
-        # Slack thread they act in is bound HERE, per session -- never read from
-        # a process-wide slot at call time. Both the reply tools and the approval
-        # hook fire lazily, long after the turn began (the hook can wait on a
-        # human for up to approval_ttl); a shared routing slot would let another
-        # thread's turn repoint it in between, sending this thread's reply -- or
-        # its approval request -- into the wrong thread. The channel/thread are
-        # known here, so close over them. A per-session Slack server is cheap:
-        # in-process closures, not a child process.
-        can_use_tool = build_can_use_tool(gate, channel=channel, thread_ts=thread_ts)
-        slack_server, slack_tool_names, _tools = build_slack_mcp(
-            chat,
-            gate,
-            channel=channel,
-            thread_ts=thread_ts,
-            # Under the agent's cwd, so its own file tools can open what it downloads.
-            download_dir=str(workspaces(settings) / "slack-files"),
-            upload_dirs=agent_dirs(settings),
+        return runtime.options_factory_for(
+            channel,
+            thread_ts,
+            chat=chat,
+            gate=gate,
+            schedules=store,
+            agent_name=lambda: soul_provider().identity.name,
         )
-        # Bound per session for the same reason as the Slack server: a schedule
-        # must be created in the thread that asked for it, and a shared routing
-        # slot would let a slow turn on one thread write into another.
-        schedule_server, schedule_tool_names, _sched_tools = build_schedule_mcp(
-            store, gate, channel=channel, thread_ts=thread_ts
-        )
-
-        def options_factory(resume: str | None, permission_mode: str | None) -> ClaudeAgentOptions:
-            return build_agent_options(
-                persona_text=persona_text,
-                agent_name=soul_provider().identity.name,
-                slack_server=slack_server,
-                slack_tool_names=slack_tool_names,
-                schedule_server=schedule_server,
-                schedule_tool_names=schedule_tool_names,
-                kb_server=kb_server,
-                kb_tool_names=kb_tool_names,
-                # Rebuilt per connect: a remote server's tools can change (keep_fresh).
-                mcp_servers={**fixed_servers, **build_proxy_servers(http_clients)},
-                sandbox=sandbox,
-                plugins=plugins,
-                settings=settings,
-                resume=resume,
-                permission_mode=permission_mode,
-                can_use_tool=can_use_tool,
-            )
-
-        return options_factory
 
     local_transcripts = build_local_transcripts(settings)
     session_factory = build_session_factory(
@@ -347,7 +247,7 @@ async def run() -> None:
         local_transcripts=local_transcripts,
         approval_pending_for=gate.pending_for,
         metrics=metrics,
-        kb_hint=kb_lookup,
+        kb_hint=runtime.kb_lookup,
     )
 
     manager = SessionManager(
@@ -367,7 +267,7 @@ async def run() -> None:
     register(app, gw, from_bot=BotFilter(chat.is_bot_user).from_bot)
 
     socket = AsyncSocketModeHandler(app, settings.slack_app_token)
-    loops = [socket.start_async(), manager.run_sweeper(), keep_fresh(http_clients)]
+    loops = [socket.start_async(), manager.run_sweeper(), keep_fresh(runtime.http_clients)]
     if settings.cleanup_enabled:
         scheduler = build_cleanup_scheduler(store, settings)
         loops.append(scheduler.run())
@@ -400,11 +300,7 @@ async def run() -> None:
         for task in tasks:
             task.cancel()
     finally:
-        # The MCP servers are jean's children now, so jean is what reaps them --
-        # nothing else will, and a stray npx child would outlive the pod's grace
-        # period and be SIGKILLed.
-        for client in mcp_clients:
-            await client.close()
+        await runtime.close()
         await runner.cleanup()
         await store.close()
 

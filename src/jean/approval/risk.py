@@ -25,6 +25,13 @@ DENY_MESSAGE = (
 
 # --- deny (never allow, never ask) ---
 _DENY_MCP = re.compile(r"^mcp__.+__(authenticate|complete_authentication)$")
+# Looks like a read, but returns the kubeconfig with its tokens. The sandbox cannot help: the
+# server runs outside it. No approval either, because a person would be approving a leak.
+_DENY_CREDENTIAL_READ = re.compile(r"^mcp__.+__configuration_view$")
+CREDENTIAL_READ_MESSAGE = (
+    "This tool returns credentials, so it is disabled. To see which clusters you can reach, "
+    "use configuration_contexts_list."
+)
 
 # --- Bash command patterns, per category. Matched case-insensitively against
 #     the *verbatim* command string. This table IS the security surface: adding
@@ -294,9 +301,13 @@ def _fetch_is_risky(command: str) -> bool:
     return not _FETCH_SAFE_METHODS.issuperset(_fetch_methods(command))
 
 
+def deny_message(tool_name: str) -> str:
+    return CREDENTIAL_READ_MESSAGE if _DENY_CREDENTIAL_READ.match(tool_name) else DENY_MESSAGE
+
+
 def classify_risk(tool_name: str, tool_input: dict[str, Any]) -> Risk:
     """Deterministic risk of a tool call. Pure; reads structured args only."""
-    if _DENY_MCP.match(tool_name):
+    if _DENY_MCP.match(tool_name) or _DENY_CREDENTIAL_READ.match(tool_name):
         return Risk.DENY
 
     if tool_name == "Bash":

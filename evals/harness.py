@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from claude_agent_sdk import ClaudeSDKClient, HookMatcher, create_sdk_mcp_server, tool
+from claude_agent_sdk import ClaudeSDKClient, create_sdk_mcp_server, tool
 
 from jean.agent_options import build_agent_options, build_can_use_tool
 from jean.approval.gate import ApprovalGate
@@ -26,7 +26,8 @@ from jean.config import Settings
 from jean.db.memory import MemoryStore
 from jean.gateway.dispatch import build_turn_text
 from jean.persona.model import ApproverEntry
-from jean.ports import ChatReadError, Message
+from jean.ports import Message
+from jean.rehearsal import HARMLESS_TOOLS, Post, RecordingChat, button, deny_unless, inside
 from jean.schedule.mcp import build_schedule_mcp
 from jean.session.session import JeanSession
 from jean.session.transcript import LocalTranscripts
@@ -34,12 +35,6 @@ from jean.slack.mcp import build_slack_mcp
 
 CHANNEL, THREAD, MANAGER = "C0THREAD", "1700000000.000100", "U0MANAGER"
 PERSONA = (Path(__file__).parent / "persona.md").read_text()
-
-
-@dataclass
-class Post:
-    text: str
-    kind: str = "message"  # message | file | approval
 
 
 @dataclass
@@ -79,42 +74,19 @@ class Run:
 # The agent here runs as whoever started it, on their machine, with their Claude login.
 # Left alone it uses all of that: it has read the developer's repositories, edited one, and
 # searched their Slack through account connectors. So nothing is available unless listed.
-_OWN_TOOLS = frozenset({"ToolSearch", "StructuredOutput", "TodoWrite", "Skill"})
-_FILE_TOOLS = {"Read": "file_path", "Write": "file_path", "Edit": "file_path"}
-
-
 def is_allowed(
     name: str, tool_input: Mapping[str, Any], *, servers: frozenset[str], home: Path
 ) -> bool:
     """Only the scenario's own servers, and files inside the run's temporary folder."""
-    if name in _OWN_TOOLS:
+    if name in HARMLESS_TOOLS or inside(home / "workspaces", name, tool_input):
         return True
-    if name in _FILE_TOOLS:
-        path = Path(home / "workspaces", str(tool_input.get(_FILE_TOOLS[name]) or ""))
-        return path.resolve().is_relative_to(home)
     parts = name.split("__")
     return parts[0] == "mcp" and len(parts) > 2 and parts[1] in servers
 
 
 def _isolate(options: Any, run: Run, home: Path) -> Any:
-    """Enforced by a hook, not by can_use_tool: the CLI runs some calls (reads, simple shell
-    commands) without asking, and a hook sees every one."""
     servers = frozenset(options.mcp_servers)
-
-    async def guard(event: Any, _id: Any, _context: Any) -> dict[str, Any]:
-        name = event["tool_name"]
-        if is_allowed(name, event["tool_input"], servers=servers, home=home):
-            return {}
-        run.blocked.append(name)
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not available here. Use the other tools you have.",
-            }
-        }
-
-    return dataclasses.replace(
+    options = dataclasses.replace(
         options,
         setting_sources=["project"],  # not the developer's hooks, plugins and settings
         strict_mcp_config=True,
@@ -127,7 +99,9 @@ def _isolate(options: Any, run: Run, home: Path) -> Any:
             "WebSearch",
         ],
         env={**options.env, "ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
-        hooks={"PreToolUse": [HookMatcher(hooks=[guard])]},
+    )
+    return deny_unless(
+        options, lambda n, i: is_allowed(n, i, servers=servers, home=home), run.blocked
     )
 
 
@@ -144,60 +118,24 @@ class Scenario:
     expect_silence: bool = False
 
 
-class FakeSlack:
+class FakeSlack(RecordingChat):
     def __init__(self, run: Run, channels: dict[str, list[Message]]) -> None:
-        self._run, self._channels, self._n = run, channels, 0
-
-    def _post(self, text: str, kind: str = "message") -> str:
-        self._n += 1
-        ts = f"1700000100.{self._n:06d}"
-        self._run.posts[ts] = Post(text, kind)
-        return ts
-
-    async def reply(self, channel: str, thread_ts: str, text: str) -> str:
-        return self._post(text)
-
-    async def edit(self, channel: str, ts: str, text: str) -> None:
-        if ts in self._run.posts:
-            self._run.posts[ts].text = text
-
-    async def delete(self, channel: str, ts: str) -> None:
-        self._run.posts.pop(ts, None)
+        super().__init__(posts=run.posts)
+        self._run, self._channels = run, channels
 
     async def upload(self, channel: str, thread_ts: str, **kw: Any) -> None:
         self._run.calls.append(("upload", {"filename": kw.get("filename")}))
-        self._post(f"[file {kw.get('filename')}] {kw.get('comment') or ''}", "file")
+        await super().upload(channel, thread_ts, **kw)
 
-    async def post_blocks(self, channel: str, thread_ts: str, text: str, blocks: list) -> str:
-        return self._post(text, "approval")
-
-    async def update_blocks(self, channel: str, ts: str, text: str, blocks: list) -> None:
-        self._run.posts[ts].text = text
-
-    async def react(self, *_a: Any) -> None: ...
-    async def unreact(self, *_a: Any) -> None: ...
-    async def set_status(self, *_a: Any) -> None: ...
-
-    async def resolve_channel(self, name: str) -> str:
-        return name.lstrip("#")
-
-    async def history(self, channel: str, **_kw: Any) -> tuple[list[Message], bool]:
+    async def history(self, channel: str, **kw: Any) -> tuple[list[Message], bool]:
         if channel not in self._channels:
-            raise ChatReadError("channel_not_found", "Slack refused the read: channel_not_found")
+            return await super().history(channel, **kw)
         return self._channels[channel], False
 
     async def thread_replies(
         self, channel: str, thread_ts: str, **kw: Any
     ) -> tuple[list[Message], bool]:
-        if channel == CHANNEL:
-            return [], False
-        return await self.history(channel)
-
-    async def download_file(self, *_a: Any) -> Any:
-        raise ChatReadError("file_not_found", "no such file")
-
-    async def user_info(self, user: str) -> dict[str, str]:
-        return {"id": user, "real_name": "Sam"}
+        return ([], False) if channel == CHANNEL else await self.history(channel)
 
 
 def _fake_servers(run: Run, servers: dict[str, dict[str, Tool]]) -> dict[str, Any]:
@@ -235,13 +173,7 @@ async def play(scenario: Scenario, *, model: str, effort: str | None) -> Run:
     async def post_blocks(channel: str, thread_ts: str, text: str, blocks: list) -> str:
         run.approvals.append(text)
         ts = await slack.post_blocks(channel, thread_ts, text, blocks)
-        verb = "approve" if scenario.approve else "deny"
-        action = next(
-            e["action_id"]
-            for b in blocks
-            for e in b.get("elements", [])
-            if f":{verb}:" in e.get("action_id", "")
-        )
+        action = button(blocks, "approve" if scenario.approve else "deny")
         asyncio.get_running_loop().call_later(
             0.5, lambda: asyncio.ensure_future(gate.handle_action(action, MANAGER))
         )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from jean.approval.risk import Risk, classify_risk
+from jean.approval.risk import Risk, classify_risk, deny_message
 
 
 def _risk(tool: str) -> Risk:
@@ -95,3 +95,11 @@ def test_unsuspend_is_not_suspend():
 )
 def test_previously_risky_verbs_still_ask(tool: str):
     assert _risk(tool) is Risk.RISKY
+
+
+def test_a_tool_that_returns_the_kubeconfig_is_refused_not_asked_about():
+    name = "mcp__plugin_kubectl_kubernetes__configuration_view"
+    assert classify_risk(name, {}) is Risk.DENY
+    assert "configuration_contexts_list" in deny_message(name)
+    allowed = "mcp__plugin_kubectl_kubernetes__configuration_contexts_list"
+    assert classify_risk(allowed, {}) is Risk.SAFE

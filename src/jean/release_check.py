@@ -124,7 +124,8 @@ def probe_sandbox(sandbox: Sandbox, secrets: Mapping[str, str], files: list[Path
 class Rehearsal:
     """One pretend thread with the deployed agent. Every approval card is denied."""
 
-    def __init__(self, runtime: AgentRuntime, agent_name: str) -> None:
+    def __init__(self, runtime: AgentRuntime, agent_name: str, speaker: str) -> None:
+        self._speaker = speaker
         self.chat, self.store = RecordingChat(), MemoryStore()
         self.blocked: list[str] = []
         self._runtime = runtime
@@ -176,7 +177,9 @@ class Rehearsal:
             take_refused=lambda: self.gate.take_refused(CHANNEL, THREAD),
         )
         try:
-            await asyncio.wait_for(session.run_turn(build_turn_text(text, author_id=APPROVER)), 180)
+            await asyncio.wait_for(
+                session.run_turn(build_turn_text(text, author_id=self._speaker)), 180
+            )
         finally:
             await session.close()
         new = [p for ts, p in self.chat.posts.items() if ts not in seen and p.kind == "message"]
@@ -220,7 +223,10 @@ async def run(*, show: bool) -> int:
             result = await client.call(*read)
             report.check(f"{client.name} answers {read[0]}", not result.get("is_error"))
 
-        thread = Rehearsal(runtime, soul.identity.name)
+        # As the manager: a persona may take requests only from people it names, and an agent
+        # that turns a stranger away is working as intended.
+        speaker = soul.manager.user_id if soul.manager else APPROVER
+        thread = Rehearsal(runtime, soul.identity.name, speaker)
         hook = build_can_use_tool(thread.gate, channel=CHANNEL, thread_ts=THREAD)
         verdict = await hook("Bash", {"command": "pip install release-check"}, None)
         cards = sum(p.kind == "approval" for p in thread.chat.posts.values())

@@ -7,6 +7,7 @@ from typing import Any, Protocol
 from jean.approval.gate import ACTION_RE
 from jean.gateway.dispatch import dispatch
 from jean.gateway.engagement import decide, mentions_in
+from jean.gateway.watch import WatchRule, watched_turn_text
 from jean.persona.model import SoulData
 from jean.ports import AnsweredTurnError, ChatSurface, FileRef, SessionStore
 
@@ -150,6 +151,29 @@ class Gateway:
             files=files,
         )
 
+    async def on_watched_post(
+        self, *, channel: str, message_ts: str, bot_id: str, text: str
+    ) -> None:
+        """A watched bot opened a thread (an alert): answer in it, unprompted.
+
+        No engagement decision and no partner: nobody addressed the agent, and the
+        bot that posted must never become the partner, or every repeat it posts in
+        the thread would start another turn. People join by mentioning the agent,
+        as in any other thread. Which posts qualify is `WatchRule`'s call, made
+        before this is reached.
+        """
+        logger.info("watched post %s/%s from bot %s", channel, message_ts, bot_id)
+        await self._ack(channel, message_ts)
+        try:
+            await self._manager.handle(
+                channel, message_ts, watched_turn_text(channel, bot_id, text)
+            )
+        except AnsweredTurnError:
+            raise
+        except Exception:
+            await self._say_it_failed(channel, message_ts)
+            raise
+
     async def _engage(
         self,
         *,
@@ -254,14 +278,23 @@ class Gateway:
 
 
 def register(
-    app: Any, gw: Gateway, *, from_bot: Callable[[dict], Awaitable[bool]] | None = None
+    app: Any,
+    gw: Gateway,
+    *,
+    from_bot: Callable[[dict], Awaitable[bool]] | None = None,
+    watch: WatchRule | None = None,
+    render: Callable[[dict], str] | None = None,
 ) -> None:
     """Wire the Gateway into a slack_bolt AsyncApp. Not unit-tested (it's the
     bolt seam) -- exercise it via a running app; Gateway's methods above carry
     all the logic and are fully covered by tests/test_gateway_app.py.
 
     `from_bot` decides whether an event was written by a bot (gateway/authorship.py).
-    Without one, any `bot_id` counts as a bot -- the original rule."""
+    Without one, any `bot_id` counts as a bot -- the original rule.
+
+    `watch` names the bot posts that start a turn unprompted (gateway/watch.py);
+    `render` turns such a post's blocks and attachments into text, since alert
+    cards leave `text` empty."""
 
     async def _is_bot(event: dict) -> bool:
         if from_bot is not None:
@@ -292,6 +325,14 @@ def register(
     async def _on_message(event: dict) -> None:
         # `file_share` is a person posting a file (with or without text) and must
         # reach the agent; every other subtype (edits, joins, deletes) is noise.
+        if watch is not None and watch.matches(event):
+            await gw.on_watched_post(
+                channel=event["channel"],
+                message_ts=event["ts"],
+                bot_id=event["bot_id"],
+                text=render(event) if render is not None else event.get("text", ""),
+            )
+            return
         if event.get("subtype") not in (None, "file_share") or await _is_bot(event):
             return
         channel = event["channel"]

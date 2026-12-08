@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from html import escape
 from typing import Protocol
 
+from jean.gateway.watch import strip_watched_tag
 from jean.ports import FileRef
 
 # A file on the incoming message. The agent fetches it with download_file.
@@ -43,7 +44,7 @@ def build_turn_text(
     to download_file, so a file is fetched only when the agent actually needs it.
     The name is user-chosen and escaped, so it cannot close the tag early.
     """
-    body = _AUTHOR_TAG_RE.sub("", text) if author_id else text
+    body = strip_watched_tag(_AUTHOR_TAG_RE.sub("", text) if author_id else text)
     parts = []
     if author_id:
         parts.append(f'<slack-author id="{author_id}"/>')

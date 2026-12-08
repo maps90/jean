@@ -60,6 +60,19 @@ class SessionManager:
             await asyncio.wait(list(self._inflight), timeout=left)
         return list(dict.fromkeys(self._inflight.values()))
 
+    def cancel_thread(self, channel: str, thread_ts: str) -> int:
+        """Cancel this thread's running and queued turns on this worker; return how many.
+
+        Synchronous so a Postgres NOTIFY callback can call it. A cancelled turn
+        drops its client (run_turn's except path) and archives nothing, so the
+        next message resumes from the last saved turn."""
+        tasks = [t for t, key in self._inflight.items() if key == (channel, thread_ts)]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            logger.info("stopped %d turn(s) on %s/%s", len(tasks), channel, thread_ts)
+        return len(tasks)
+
     async def cancel_all(self, timeout: float) -> None:
         tasks = list(self._inflight)
         for task in tasks:

@@ -18,6 +18,7 @@ from tests.store_behavior import (  # noqa: E402
     assert_coordinator_stores_approvers_and_pending,
     assert_coordinator_timeout_denies,
     assert_coordinator_wait_unknown_id_denies_after_timeout,
+    assert_lock_roundtrip,
     assert_partner_roundtrip,
     assert_prune_keeps_recent_rows,
     assert_prune_removes_resolved_approvals_and_stale_sessions,
@@ -60,6 +61,10 @@ async def test_session_roundtrip(store):
 
 async def test_partner_roundtrip(store):
     await assert_partner_roundtrip(store)
+
+
+async def test_lock_roundtrip(store):
+    await assert_lock_roundtrip(store)
 
 
 async def test_thread_lock_serializes_same_thread(store):

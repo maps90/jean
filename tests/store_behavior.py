@@ -417,3 +417,20 @@ async def assert_schedule_reads_are_snapshots(store) -> None:
     assert claimed.next_run_at == 1000.0
     assert (await store.list_schedules("C1", "111.222"))[0].next_run_at == 2000.0
     assert claimed.next_run_at == 1000.0  # unchanged by the store's write
+
+
+async def assert_lock_roundtrip(store) -> None:
+    """`/1-on-1` locks a thread to one person; None unlocks it. Locking stamps
+    locked_at and leaves the partner alone."""
+    channel, thread_ts = "C1", "333.0"
+    await store.set_partner(channel, thread_ts, "U11111")
+    before = time.time() - 1
+
+    await store.set_lock(channel, thread_ts, "U11111")
+    row = await store.get_session(channel, thread_ts)
+    assert row.locked_by == "U11111"
+    assert row.locked_at >= before
+    assert row.engaged_with == "U11111"
+
+    await store.set_lock(channel, thread_ts, None)
+    assert (await store.get_session(channel, thread_ts)).locked_by is None

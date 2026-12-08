@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gzip
+import json
+import logging
 import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -10,6 +13,11 @@ from datetime import UTC, datetime
 import asyncpg
 
 from jean.ports import ApprovalDecision, PruneResult, Schedule, SessionRow
+
+logger = logging.getLogger("jean.db")
+
+# How long the stop listener waits before reconnecting after losing Postgres.
+_RELISTEN_SECONDS = 5.0
 
 
 def _epoch(value: datetime | None) -> float | None:
@@ -63,6 +71,8 @@ CREATE TABLE IF NOT EXISTS transcripts (
   FOREIGN KEY (channel, thread_ts) REFERENCES sessions(channel, thread_ts) ON DELETE CASCADE);
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS turn_seq bigint NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS engaged_with text;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS locked_by text;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS locked_at double precision NOT NULL DEFAULT 0;
 -- Do NOT drop the dead `engaged` column yet, even though no code reads or
 -- writes it. _SCHEMA runs at every worker boot, so a DROP here takes effect
 -- the moment the first new pod connects -- while a pod still running the
@@ -115,6 +125,7 @@ class PostgresStore:
         # unchanged (no lock/NOTIFY rename mid-rollout).
         suffix = "" if schema == "public" else f"_{schema}"
         self._notify_channel = f"jean_approvals{suffix}"
+        self._stop_channel = f"jean_stops{suffix}"
         self._cleanup_key = f"jean_cleanup{suffix}"
         self._lock_prefix = "" if schema == "public" else f"{schema}:"
 
@@ -175,6 +186,8 @@ class PostgresStore:
                 last_active_at=r["last_active_at"],
                 turn_seq=r["turn_seq"],
                 engaged_with=r["engaged_with"],
+                locked_by=r["locked_by"],
+                locked_at=r["locked_at"],
             )
         )
 
@@ -221,6 +234,67 @@ class PostgresStore:
             channel,
             thread_ts,
         )
+
+    async def set_lock(self, channel: str, thread_ts: str, user_id: str | None) -> None:
+        await self._pool.execute(
+            """INSERT INTO sessions(channel,thread_ts,locked_by,locked_at,last_active_at)
+               VALUES($1,$2,$3,extract(epoch from now()),0)
+               ON CONFLICT(channel,thread_ts) DO UPDATE
+                 SET locked_by=$3, locked_at=extract(epoch from now())""",
+            channel,
+            thread_ts,
+            user_id,
+        )
+
+    # ---- Stopping a turn ----  `/stop` may land on any worker; the turn runs on one.
+    async def publish_stop(self, channel: str, thread_ts: str) -> None:
+        """Tell every worker (this one included) to cancel this thread's turns."""
+        await self._pool.execute(
+            "SELECT pg_notify($1, $2)", self._stop_channel, json.dumps([channel, thread_ts])
+        )
+
+    async def listen_stops(self, on_stop: Callable[[str, str], object]) -> None:
+        """Run forever, calling `on_stop(channel, thread_ts)` for each published stop.
+
+        A dropped connection is reconnected rather than raised: this runs as one of
+        the server's loops, and a loop that dies takes the whole process down -- too
+        high a price for a Postgres blip. Stops sent while reconnecting are lost; the
+        person can send `/stop` again."""
+        while True:
+            try:
+                await self._listen_stops_once(on_stop)
+                logger.warning("stop listener lost its connection; reconnecting")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("stop listener failed; reconnecting")
+            await asyncio.sleep(_RELISTEN_SECONDS)
+
+    async def _listen_stops_once(self, on_stop: Callable[[str, str], object]) -> None:
+        """Listen on one connection until Postgres drops it."""
+        lost: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+        def _cb(_c, _pid, _chan, payload: str) -> None:
+            try:
+                channel, thread_ts = json.loads(payload)
+            except (ValueError, TypeError):
+                logger.warning("ignoring malformed stop payload %r", payload)
+                return
+            on_stop(channel, thread_ts)
+
+        def _gone(_c) -> None:
+            if not lost.done():
+                lost.set_result(None)
+
+        conn = await self._connect()
+        try:
+            conn.add_termination_listener(_gone)
+            await conn.add_listener(self._stop_channel, _cb)
+            await lost
+        finally:
+            if not conn.is_closed():
+                with contextlib.suppress(Exception):
+                    await conn.close()
 
     async def bump_turn(self, channel: str, thread_ts: str) -> int:
         # INSERT..ON CONFLICT so a bump on a thread with no row yet still works;

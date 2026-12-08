@@ -33,6 +33,7 @@ def decide(
     soul: SoulData,
     partner: str | None,
     author_id: str | None = None,
+    locked_by: str | None = None,
 ) -> Decision:
     """Pure engagement/authorization decision -- no I/O, no gates. `partner` is the
     thread's current conversation partner, read from the SessionStore by the caller
@@ -83,6 +84,12 @@ def decide(
         # nothing, including a database write, and a bystander in a channel jean was
         # never invited into must not be able to clear whoever it was talking to.
         return Decision(handle=False, partner=partner, reason="channel-not-allowed")
+
+    if locked_by is not None and author_id != locked_by:
+        # `/1-on-1`: the thread is one person's until they end it or it lapses
+        # (the caller passes only a live lock). Everyone else is a bystander, even
+        # with an @-mention -- including the manager, so the lock means what it says.
+        return Decision(handle=False, partner=partner, reason="locked")
 
     mentions = mentions_in(text)
     if bot_id in mentions:

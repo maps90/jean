@@ -296,9 +296,19 @@ that toolchain leaves the skills loadable but unable to produce a file.
 - Only the partner can step jean back, by mentioning someone else
   (`@budi can you take this?`); that hands the thread off and jean stays
   quiet until she's mentioned again. That, or the thread goes idle.
-- `/mode <mode>` -- set this thread's permission mode (`default`,
-  `acceptEdits`, `plan`, `bypassPermissions`, `dontAsk`, `auto`).
-- `/help` -- list available commands.
+- **Commands** go in the thread they are for, as a mention: `@jean /stop`
+  (in a DM, just `/stop`). The gateway handles them; the model never sees them.
+  - `/stop` -- cancel whatever jean is running in this thread, on any worker
+    (Postgres `NOTIFY` on `jean_stops`), clear the partner and any 1-on-1 lock.
+    jean stays quiet there until someone mentions her again.
+  - `/1-on-1` -- lock the thread to you: everyone else is ignored, mentions
+    included. `/1-on-1 off` or `/stop` ends it, and it lapses after
+    `JEAN_LOCK_HOURS` (default 4) with no activity.
+  - `/mode <mode>` -- set this thread's permission mode (`default`,
+    `acceptEdits`, `plan`, `bypassPermissions`, `dontAsk`, `auto`).
+  - `/help` -- list available commands.
+  - `/mode` and `/help` also exist as Slack slash commands, but Slack sends no
+    thread with those, so they cannot target a thread; prefer the mention form.
 - Before jean does anything that mutates something outside the conversation,
   it posts a Block Kit approval request and waits for an authorized approver
   to click Approve/Deny (or for the request to time out and auto-deny).

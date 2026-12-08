@@ -250,7 +250,7 @@ async def test_help_command_uses_the_persona_name():
 
     result = await gw.on_command("/help", "C1", "111.0", "U11111", "")
 
-    assert result.startswith("Anya commands:")
+    assert result.startswith("Anya commands.")
 
 
 async def test_a_mention_inside_a_dm_is_handled():
@@ -282,3 +282,74 @@ async def test_a_failed_turn_says_so_unless_it_already_answered(error, told):
         await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> hi", author_id="U11111")
 
     assert replies == ([FAILED_TURN_NOTICE] if told else [])
+
+
+class RecordingChat:
+    def __init__(self):
+        self.replies: list[tuple[str, str, str]] = []
+
+    async def reply(self, channel: str, thread_ts: str, text: str) -> str:
+        self.replies.append((channel, thread_ts, text))
+        return "1.1"
+
+    async def react(self, channel: str, ts: str, emoji: str) -> None:
+        return None
+
+
+def _command_gateway(lock_seconds: float = 3600):
+    store, manager, chat = MemoryStore(), FakeManager(), RecordingChat()
+    stopped: list[tuple[str, str]] = []
+
+    async def stopper(channel: str, thread_ts: str) -> None:
+        stopped.append((channel, thread_ts))
+
+    gw = Gateway(
+        store=store,
+        manager=manager,
+        gate=FakeGate(),
+        bot_id="UBOT",
+        soul_provider=lambda: _soul(identity=Identity(name="Anya")),
+        chat=chat,
+        stopper=stopper,
+        lock_seconds=lock_seconds,
+    )
+    return gw, store, manager, chat, stopped
+
+
+async def test_stop_cancels_the_turn_and_silences_the_thread():
+    gw, store, manager, chat, stopped = _command_gateway()
+    await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> dig in", author_id="U1")
+
+    await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> /stop", author_id="U1")
+
+    assert stopped == [("C1", "1.0")]
+    assert len(manager.calls) == 1  # the command never reached the model
+    assert await store.get_partner("C1", "1.0") is None
+    # A plain follow-up no longer starts a turn.
+    await gw.on_message("C1", "1.0", "and also", "U1", False)
+    assert len(manager.calls) == 1
+    assert chat.replies[-1][2].startswith("Stopped.")
+
+
+async def test_one_on_one_ignores_everyone_else_until_ended():
+    gw, store, manager, _chat, _stopped = _command_gateway()
+    await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> /1-on-1", author_id="U1")
+
+    await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> me too", author_id="U2")
+    await gw.on_message("C1", "1.0", "follow-up", "U1", False)
+
+    assert [c[2] for c in manager.calls] == [_turn("U1", "follow-up")]
+    assert await store.get_partner("C1", "1.0") == "U1"
+
+    await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> /1-on-1 off", author_id="U1")
+    await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> me too", author_id="U2")
+    assert manager.calls[-1][2] == _turn("U2", "<@UBOT> me too")
+
+
+async def test_one_on_one_lapses_after_inactivity():
+    gw, store, manager, _chat, _stopped = _command_gateway(lock_seconds=0)
+    await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> /1-on-1", author_id="U1")
+
+    await gw.on_mention(channel="C1", thread_ts="1.0", text="<@UBOT> hi", author_id="U2")
+
+    assert manager.calls == [("C1", "1.0", _turn("U2", "<@UBOT> hi"))]

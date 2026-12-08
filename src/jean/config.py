@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     # How long "Approve for this thread" covers further non-critical approvals in
     # that thread. 0 turns thread grants off (the old per-call "Always allow").
     thread_grant_hours: float = 8.0
+    # A `/1-on-1` lock lapses after this long without activity in the thread.
+    lock_hours: float = 4.0
     # Knowledge base: a Drive folder of Google Docs reached through an MCP gateway
     # (its gdrive__* tools). All three must be set for the kb_* tools to exist.
     kb_folder_id: str | None = None

@@ -7,6 +7,7 @@ from typing import Any
 
 import aiohttp
 
+from jean.plugins.env_refs import expand_files
 from jean.plugins.mcp_stdio import PROTOCOL_VERSION
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,11 @@ class HttpMcpClient:
     async def _post(
         self, frame: dict[str, Any], want_id: int | None, timeout: float
     ) -> dict[str, Any] | None:
-        headers = {**self._headers, "Accept": "application/json, text/event-stream"}
+        # Re-read file-backed credentials (VAR_FILE) on every call: they rotate.
+        headers = {
+            **{k: expand_files(v) for k, v in self._headers.items()},
+            "Accept": "application/json, text/event-stream",
+        }
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
         async with (

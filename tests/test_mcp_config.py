@@ -207,6 +207,35 @@ def test_a_remote_server_missing_its_credential_fails_at_boot(monkeypatch):
         remote_servers(extra, [])
 
 
+def test_a_file_backed_credential_is_read_per_request(monkeypatch, tmp_path):
+    """A pod's service account token is a file the kubelet replaces every hour.
+    With PORTICO_ACCESS_TOKEN_FILE set, the reference stays in the config and is
+    read from the file at each request, so the rotated token is used with no restart."""
+    from jean.plugins.env_refs import expand_files
+
+    token = tmp_path / "token"
+    token.write_text("first\n")
+    monkeypatch.delenv("PORTICO_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("PORTICO_ACCESS_TOKEN_FILE", str(token))
+    extra = {
+        "portico": {
+            "type": "http",
+            "url": "https://portico.internal.example/mcp",
+            "headers": {"Authorization": "Bearer ${PORTICO_ACCESS_TOKEN}"},
+        }
+    }
+
+    header = remote_servers(extra, [])["portico"]["headers"]["Authorization"]
+    assert header == "Bearer ${PORTICO_ACCESS_TOKEN}"
+    assert expand_files(header) == "Bearer first"
+    token.write_text("second")
+    assert expand_files(header) == "Bearer second"
+
+    monkeypatch.setenv("PORTICO_ACCESS_TOKEN_FILE", str(tmp_path / "missing"))
+    with pytest.raises(MissingEnvVar, match="does not exist"):
+        remote_servers(extra, [])
+
+
 def test_a_stdio_servers_config_is_not_expanded_here(monkeypatch):
     """stdio configs are expanded at spawn (mcp_stdio), and only in their `env`
     block. remote_servers() must not reach into them at all -- an unset var in a

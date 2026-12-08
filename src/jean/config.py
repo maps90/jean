@@ -5,9 +5,10 @@ import re
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from jean.gateway.watch import BOT_ID_RE, CHANNEL_ID_RE
 from jean.persona.model import USER_ID_RE
 
 # The CLI's `--effort` levels (claude-agent-sdk `EffortLevel`). Validated here so
@@ -147,6 +148,26 @@ class Settings(BaseSettings):
     # only a small built-in list otherwise. Anything named here can be read and sent
     # anywhere by the agent, so never a credential.
     agent_env: Annotated[tuple[str, ...], NoDecode] = ()
+
+    # Watched channels: a new thread opened by one of `watch_bot_ids` in one of
+    # `watch_channels` starts a turn with nobody mentioning the agent (an alert to
+    # triage). JEAN_WATCH_CHANNELS="C0123ABCD", JEAN_WATCH_BOT_IDS="B0123ABCD".
+    # Both must be set; either one empty watches nothing (gateway/watch.py).
+    watch_channels: Annotated[tuple[str, ...], NoDecode] = ()
+    watch_bot_ids: Annotated[tuple[str, ...], NoDecode] = ()
+
+    @field_validator("watch_channels", "watch_bot_ids", mode="before")
+    @classmethod
+    def _parse_watch(cls, value: object, info: ValidationInfo) -> tuple[str, ...]:
+        """Comma-separated ids, checked at boot: a typo must fail loudly, not leave
+        the agent silently deaf to the alerts it was set up for."""
+        parts = value.split(",") if isinstance(value, str) else list(value or ())  # type: ignore[call-overload]
+        ids = tuple(i for p in parts if (i := str(p).strip()))
+        pattern = CHANNEL_ID_RE if info.field_name == "watch_channels" else BOT_ID_RE
+        for i in ids:
+            if not pattern.match(i):
+                raise ValueError(f"invalid id in JEAN_{info.field_name.upper()}: {i!r}")
+        return ids
 
     @field_validator("agent_env", mode="before")
     @classmethod

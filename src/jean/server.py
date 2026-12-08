@@ -18,6 +18,7 @@ from jean.config import Settings
 from jean.db.postgres import PostgresStore
 from jean.gateway.app import Gateway, register
 from jean.gateway.authorship import BotFilter
+from jean.gateway.watch import WatchRule
 from jean.health import ErrorOnlyAccessLogger, make_health_app
 from jean.maintenance.cleanup import CleanupScheduler
 from jean.metrics.prometheus import PrometheusMetrics
@@ -40,6 +41,7 @@ from jean.session.session import JeanSession
 from jean.session.transcript import LocalTranscripts
 from jean.shutdown import drain
 from jean.slack.client import SlackSurface
+from jean.slack.message_text import message_text
 
 logger = logging.getLogger("jean.server")
 
@@ -267,7 +269,23 @@ async def run() -> None:
         soul_provider=soul_provider,
         chat=chat,
     )
-    register(app, gw, from_bot=BotFilter(chat.is_bot_user).from_bot)
+    watch = WatchRule(
+        channels=frozenset(settings.watch_channels), bot_ids=frozenset(settings.watch_bot_ids)
+    )
+    if watch.channels or watch.bot_ids:
+        logger.info(
+            "watching %s for posts from %s%s",
+            sorted(watch.channels),
+            sorted(watch.bot_ids),
+            "" if watch.channels and watch.bot_ids else " (inert: set both lists)",
+        )
+    register(
+        app,
+        gw,
+        from_bot=BotFilter(chat.is_bot_user).from_bot,
+        watch=watch,
+        render=message_text,
+    )
 
     socket = AsyncSocketModeHandler(app, settings.slack_app_token)
     loops = [socket.start_async(), manager.run_sweeper(), keep_fresh(runtime.http_clients)]

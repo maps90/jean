@@ -103,3 +103,12 @@ def test_a_tool_that_returns_the_kubeconfig_is_refused_not_asked_about():
     assert "configuration_contexts_list" in deny_message(name)
     allowed = "mcp__plugin_kubectl_kubernetes__configuration_contexts_list"
     assert classify_risk(allowed, {}) is Risk.SAFE
+
+
+@pytest.mark.parametrize("tool", ["mcp__portico__pages__create", "mcp__portico__pages__replace"])
+def test_pages_drafts_do_not_ask(tool: str):
+    assert classify_risk(tool, {}) is Risk.SAFE
+
+
+def test_pages_delete_still_asks():
+    assert classify_risk("mcp__portico__pages__delete", {}) is Risk.RISKY

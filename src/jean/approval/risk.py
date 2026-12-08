@@ -224,6 +224,15 @@ _MCP_GITHUB_PROPOSAL = re.compile(
     re.IGNORECASE,
 )
 
+# --- Workbench Pages writes that only touch the wiki ----------------------
+#
+# `pages__create` and `pages__replace` matched `_MCP_RISK` ("create", "replace"),
+# so Anya's alert-triage RCA stopped for a click while `pages__edit` and
+# `pages__publish` ran unasked. A page or draft is a wiki document with full
+# version history and restore, written as the person the agent works for with
+# their Pages role; it reaches no infrastructure. `pages__delete` still asks.
+_MCP_PAGES_WRITE = re.compile(r"pages__(create|replace)$", re.IGNORECASE)
+
 
 # --- fetch (curl/wget): judged by HTTP METHOD ------------------------------
 #
@@ -330,7 +339,7 @@ def classify_risk(tool_name: str, tool_input: dict[str, Any]) -> Risk:
         # Only jean's own Slack tools are in allowed_tools and skip can_use_tool.
         # Every plugin MCP call -- read-only and mutating alike -- reaches here,
         # so a mutation verb in the tool id is what separates RISKY from SAFE.
-        if _MCP_GITHUB_PROPOSAL.search(tool_name):
+        if _MCP_GITHUB_PROPOSAL.search(tool_name) or _MCP_PAGES_WRITE.search(tool_name):
             return Risk.SAFE
         return Risk.RISKY if _MCP_RISK.search(tool_name) else Risk.SAFE
 

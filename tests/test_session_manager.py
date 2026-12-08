@@ -283,3 +283,27 @@ async def test_a_failing_sweep_does_not_end_the_sweeper():
     assert attempts > 1
     assert not sweeper.done()
     sweeper.cancel()
+
+
+async def test_cancel_thread_stops_only_that_threads_turns():
+    started = asyncio.Event()
+
+    class HangingSession(FakeSession):
+        async def run_turn(self, text: str, *, trigger: str = "human") -> None:
+            if self.thread_ts == "111.0":
+                started.set()
+                await asyncio.sleep(3600)
+            self.turns.append(text)
+
+    manager = SessionManager(
+        session_factory=lambda c, t: HangingSession(c, t), lock=MemoryStore(), idle_seconds=60
+    )
+    stuck = asyncio.create_task(manager.handle("C1", "111.0", "long job"))
+    await started.wait()
+
+    assert manager.cancel_thread("C1", "222.0") == 0
+    assert manager.cancel_thread("C1", "111.0") == 1
+    await asyncio.wait([stuck], timeout=1)
+    assert stuck.cancelled()
+    # The thread still takes new turns afterwards.
+    await manager.handle("C1", "222.0", "next")

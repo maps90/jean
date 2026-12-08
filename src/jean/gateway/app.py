@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from jean.approval.gate import ACTION_RE
+from jean.gateway.commands import HELP, MODE, ONE_ON_ONE, STOP, Command, parse_command
 from jean.gateway.dispatch import dispatch
 from jean.gateway.engagement import decide, mentions_in
 from jean.gateway.watch import WatchRule, watched_turn_text
 from jean.persona.model import SoulData
-from jean.ports import AnsweredTurnError, ChatSurface, FileRef, SessionStore
+from jean.ports import AnsweredTurnError, ChatSurface, FileRef, SessionRow, SessionStore
 
 logger = logging.getLogger("jean.gateway")
 
@@ -61,10 +63,14 @@ def files_of(event: dict[str, Any]) -> tuple[FileRef, ...]:
 
 
 def help_text(agent_name: str) -> str:
+    modes = ", ".join(sorted(ALLOWED_PERMISSION_MODES))
     return (
-        f"{agent_name} commands:\n"
-        f"/mode <mode> - set this thread's permission mode "
-        f"({', '.join(sorted(ALLOWED_PERMISSION_MODES))})\n"
+        f"{agent_name} commands. Send one in the thread it is for, as "
+        f"`@{agent_name} /stop` (in a DM, just `/stop`):\n"
+        "/stop - stop what I'm doing in this thread and stay quiet until someone "
+        "mentions me again\n"
+        "/1-on-1 - answer only you in this thread; `/1-on-1 off` ends it\n"
+        f"/mode <mode> - set this thread's permission mode ({modes})\n"
         "/help - show this message"
     )
 
@@ -91,8 +97,14 @@ class Gateway:
         bot_id: str,
         soul_provider: Callable[[], SoulData],
         chat: ChatSurface | None = None,
+        stopper: Callable[[str, str], Awaitable[None]] | None = None,
+        lock_seconds: float = 4 * 3600,
     ) -> None:
         self._store = store
+        # Cancels the thread's turns on every worker (PostgresStore.publish_stop).
+        # Optional for the test wiring; without it /stop still silences the thread.
+        self._stopper = stopper
+        self._lock_seconds = lock_seconds
         self._manager = manager
         self._gate = gate
         self._bot_id = bot_id
@@ -185,7 +197,9 @@ class Gateway:
         message_ts: str | None = None,
         files: tuple[FileRef, ...] = (),
     ) -> None:
-        partner = await self._store.get_partner(channel, thread_ts)
+        row = await self._store.get_session(channel, thread_ts)
+        partner = row.engaged_with if row else None
+        locked_by = self._live_lock(row)
         decision = decide(
             bot_id=self._bot_id,
             channel=channel,
@@ -195,6 +209,7 @@ class Gateway:
             soul=self._soul_provider(),
             partner=partner,
             author_id=author_id,
+            locked_by=locked_by,
         )
         # Write only on a real change: a bystander's message must cost nothing --
         # no turn, and no database write either.
@@ -217,6 +232,15 @@ class Gateway:
         if not decision.handle:
             return
         await self._ack(channel, message_ts)
+        command = parse_command(text, self._bot_id)
+        if command is not None:
+            # Handled here, never by the model: a command is a decision about the
+            # thread (who is heard, whether a turn runs), and those live in code.
+            reply = await self._run_command(
+                command, channel, thread_ts, author_id, is_dm=is_dm, locked_by=locked_by
+            )
+            await self._say(channel, thread_ts, reply)
+            return
         try:
             await dispatch(
                 self._manager,
@@ -231,6 +255,61 @@ class Gateway:
         except Exception:
             await self._say_it_failed(channel, thread_ts)
             raise
+
+    def _live_lock(self, row: SessionRow | None) -> str | None:
+        """Who the thread is locked to, unless the lock has lapsed. It lapses
+        `lock_seconds` after the later of locking and the thread's last turn, so a
+        1-on-1 nobody ended does not shut everyone else out for good."""
+        if row is None or row.locked_by is None:
+            return None
+        last = max(row.locked_at, row.last_active_at)
+        return row.locked_by if time.time() - last < self._lock_seconds else None
+
+    async def _run_command(
+        self,
+        command: Command,
+        channel: str,
+        thread_ts: str,
+        author_id: str | None,
+        *,
+        is_dm: bool,
+        locked_by: str | None,
+    ) -> str:
+        name = self._soul_provider().identity.name
+        if command.name == STOP:
+            await self._store.set_partner(channel, thread_ts, None)
+            if locked_by is not None:
+                await self._store.set_lock(channel, thread_ts, None)
+            if self._stopper is not None:
+                await self._stopper(channel, thread_ts)
+            logger.info("stop on %s/%s by %s", channel, thread_ts, author_id)
+            if is_dm:
+                return "Stopped."
+            return "Stopped. I'll stay quiet in this thread until someone mentions me."
+        if command.name == ONE_ON_ONE:
+            if is_dm:
+                return "This is a DM, so it's already just the two of us."
+            if command.args.lower() in ("off", "end", "stop"):
+                if locked_by is None:
+                    return "This thread isn't 1-on-1."
+                await self._store.set_lock(channel, thread_ts, None)
+                return "1-on-1 ended. Anyone can mention me in this thread again."
+            if author_id is None:
+                return "I can't tell who sent that, so I can't make this thread 1-on-1."
+            await self._store.set_lock(channel, thread_ts, author_id)
+            hours = f"{self._lock_seconds / 3600:g}"
+            return (
+                f"1-on-1 with <@{author_id}>: in this thread I'll only answer them, and "
+                f"ignore everyone else, mentions included. It ends with `@{name} /1-on-1 off`, "
+                f"`@{name} /stop`, or after {hours} hours with no activity."
+            )
+        return await self.on_command(
+            f"/{command.name}", channel, thread_ts, author_id, command.args
+        )
+
+    async def _say(self, channel: str, thread_ts: str, text: str) -> None:
+        if self._chat is not None:
+            await self._chat.reply(channel, thread_ts, text)
 
     async def _say_it_failed(self, channel: str, thread_ts: str) -> None:
         """Otherwise a crashed turn is an 'eyes' reaction and then nothing, forever."""
@@ -260,10 +339,10 @@ class Gateway:
         return await self._gate.handle_action(action_id, user_id)
 
     async def on_command(
-        self, command: str, channel: str, thread_ts: str, user_id: str, text: str
+        self, command: str, channel: str, thread_ts: str, user_id: str | None, text: str
     ) -> str:
         del user_id  # not needed today; kept for future auditing/authz on commands
-        if command == "/mode":
+        if command == f"/{MODE}":
             mode = text.strip()
             if mode not in ALLOWED_PERMISSION_MODES:
                 return (
@@ -272,7 +351,7 @@ class Gateway:
                 )
             await self._store.upsert_session(channel, thread_ts, permission_mode=mode, touch=False)
             return f"permission mode set to {mode!r} for this thread"
-        if command == "/help":
+        if command == f"/{HELP}":
             return help_text(self._soul_provider().identity.name)
         return f"unknown command {command!r}"
 

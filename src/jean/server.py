@@ -268,6 +268,8 @@ async def run() -> None:
         bot_id=bot_id,
         soul_provider=soul_provider,
         chat=chat,
+        stopper=store.publish_stop,
+        lock_seconds=settings.lock_hours * 3600,
     )
     watch = WatchRule(
         channels=frozenset(settings.watch_channels), bot_ids=frozenset(settings.watch_bot_ids)
@@ -288,7 +290,12 @@ async def run() -> None:
     )
 
     socket = AsyncSocketModeHandler(app, settings.slack_app_token)
-    loops = [socket.start_async(), manager.run_sweeper(), keep_fresh(runtime.http_clients)]
+    loops = [
+        socket.start_async(),
+        manager.run_sweeper(),
+        keep_fresh(runtime.http_clients),
+        store.listen_stops(manager.cancel_thread),
+    ]
     if settings.cleanup_enabled:
         scheduler = build_cleanup_scheduler(store, settings)
         loops.append(scheduler.run())

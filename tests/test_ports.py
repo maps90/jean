@@ -34,6 +34,9 @@ class StubStore:
     async def get_partner(self, channel, thread_ts):
         return None
 
+    async def set_lock(self, channel, thread_ts, user_id):
+        return None
+
     async def bump_turn(self, channel, thread_ts):
         return 1
 

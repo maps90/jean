@@ -15,6 +15,9 @@ class SessionRow:
     last_active_at: float
     turn_seq: int = 0
     engaged_with: str | None = None
+    # `/1-on-1`: while set (and not lapsed, see Gateway), only this person is heard.
+    locked_by: str | None = None
+    locked_at: float = 0.0
 
 
 @dataclass
@@ -129,6 +132,10 @@ class SessionStore(Protocol):
     ) -> None: ...
     async def set_partner(self, channel: str, thread_ts: str, user_id: str | None) -> None: ...
     async def get_partner(self, channel: str, thread_ts: str) -> str | None: ...
+    async def set_lock(self, channel: str, thread_ts: str, user_id: str | None) -> None:
+        """Lock the thread to `user_id` (stamping locked_at), or unlock it with None."""
+        ...
+
     async def bump_turn(self, channel: str, thread_ts: str) -> int: ...
 
 

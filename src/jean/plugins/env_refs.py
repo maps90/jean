@@ -68,6 +68,19 @@ def _expand_strict(value: str, *, server: str, path: str) -> str:
         supplied = os.environ.get(name)
         if supplied:
             return supplied
+        # `${VAR}` in a header with VAR_FILE set: the credential is a file that is
+        # replaced under us (a Kubernetes projected service account token, renewed
+        # hourly). Leave the reference in place; HttpMcpClient reads the file on
+        # every request (expand_files). Checked here so a missing mount still fails
+        # the boot that caused it.
+        token_file = os.environ.get(f"{name}_FILE")
+        if token_file and path.startswith("headers."):
+            if not os.path.isfile(token_file):
+                raise MissingEnvVar(
+                    f"MCP server {server!r}: {path} reads ${{{name}}} from {name}_FILE={token_file}, "
+                    f"which does not exist."
+                )
+            return match.group(0)
         if default is not None:
             # `${VAR:-}` is an author saying "empty is fine here", out loud. Only a
             # bare `${VAR}` -- which says nothing -- is worth refusing to boot over.
@@ -77,5 +90,22 @@ def _expand_strict(value: str, *, server: str, path: str) -> str:
             f"Set {name} in the environment, give it a default (${{{name}:-…}}), "
             f"or drop the reference."
         )
+
+    return ENV_REF.sub(replace, value)
+
+
+def expand_files(value: str) -> str:
+    """Replace each `${VAR}` whose VAR_FILE is set with that file's contents, read now.
+
+    The other half of the `_FILE` rule in _expand_strict: called per request, so a
+    rotated token is picked up on the next call with no restart.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        token_file = os.environ.get(f"{match.group(1)}_FILE")
+        if not token_file:
+            return match.group(0)
+        with open(token_file, encoding="utf-8") as fh:
+            return fh.read().strip()
 
     return ENV_REF.sub(replace, value)
